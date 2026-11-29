@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUSFS_PATCH="50_add_susfs_in_gki-android16-6.12.patch"
+
+list_upstream_rej() {
+  git ls-files -- '*.rej' 2>/dev/null | while IFS= read -r f; do
+    git diff --quiet -- "$f" 2>/dev/null && echo "$f"
+  done
+}
+list_untracked_rej() {
+  comm -23 \
+    <(find . -type f -name '*.rej' | sed 's|^\./||' | sort) \
+    <(list_upstream_rej | sort)
+}
+
+echo "Applying SUSFS patch..."
+
+cp "$SUSFS4KSU/kernel_patches/$SUSFS_PATCH" ./common/
+cp "$SUSFS4KSU"/kernel_patches/fs/* ./common/fs/
+cp "$SUSFS4KSU"/kernel_patches/include/linux/* ./common/include/linux/
+
+cd "$KERNEL_ROOT/common"
+
+normalize_priority_uid_filter_guard() {
+  local f
+  [[ -f "$SUSFS_PATCH" ]] \
+    && sed -i -E '/^[+ ]*#[[:space:]]*(ifdef|ifndef|endif).*CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER/ s/CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER/CONFIG_KSU_SUSFS/' "$SUSFS_PATCH"
+  for f in fs/susfs.c include/linux/susfs.h; do
+    [[ -f "$f" ]] || continue
+    sed -i -E '/^#[[:space:]]*(ifdef|ifndef|endif).*CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER/ s/CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER/CONFIG_KSU_SUSFS/' "$f"
+  done
+}
+
+normalize_priority_uid_filter_guard
+echo "Normalized the priority UID filter guard to CONFIG_KSU_SUSFS"
+
+if grep -qF 'VMA_PAD_START(vma)' "$SUSFS_PATCH" \
+  && ! grep -Rqs 'VMA_PAD_START' ./include/linux; then
+  echo "VMA_PAD_START is unavailable; using vma->vm_end"
+  sed -i 's/VMA_PAD_START(vma)/vma->vm_end/g' "$SUSFS_PATCH"
+fi
+
+normalize_exec_include_hunk() {
+  python3 - "$SUSFS_PATCH" <<'PYEOF'
+import re
+import sys
+
+path = sys.argv[1]
+src = open("fs/exec.c", encoding="utf-8", errors="surrogateescape").read()
+if "#include <linux/ksm.h>\n#include <linux/dma-buf.h>" in src:
+    print("fs/exec.c already has the dma-buf.h anchor; skipping normalization")
+    raise SystemExit(0)
+
+with open(path, encoding="utf-8", errors="surrogateescape") as f:
+    lines = f.read().splitlines()
+
+hdr = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@')
+out, i, dropped = [], 0, 0
+
+while i < len(lines):
+    line = lines[i]
+    m = hdr.match(line)
+    if not m:
+        out.append(line)
+        i += 1
+        continue
+
+    j = i + 1
+    body = []
+    while j < len(lines) and not lines[j].startswith(("@@", "diff --git")):
+        body.append(lines[j])
+        j += 1
+
+    if any(l.strip() == "#include <linux/dma-buf.h>" for l in body) \
+            and any("susfs_def.h" in l for l in body):
+        kept = [l for l in body if l.strip() != "#include <linux/dma-buf.h>"]
+        dropped += len(body) - len(kept)
+        old = sum(1 for l in kept if l[:1] in (" ", "-"))
+        new = sum(1 for l in kept if l[:1] in (" ", "+"))
+        line = "@@ -%s,%d +%s,%d @@" % (m.group(1), old, m.group(3), new)
+        body = kept
+
+    out.append(line)
+    out.extend(body)
+    i = j
+
+if dropped:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write("\n".join(out) + "\n")
+    print("Normalized fs/exec.c patch context (removed %d stale dma-buf line(s))" % dropped)
+else:
+    print("fs/exec.c patch context needs no normalization")
+PYEOF
+}
+
+echo "Normalizing the fs/exec.c include context"
+normalize_exec_include_hunk
+
+echo "Normalizing SUSFS header context"
+python3 "$SCRIPT_DIR/normalize_trace_ctx.py" "$SUSFS_PATCH"
+
+patch -p1 < "$SUSFS_PATCH" || true
+
+for f in security/selinux/ss/services.c security/selinux/hooks.c; do
+  [ -f "$f" ] || continue
+  if grep -q 'void susfs_security_compute_av_user' "$f" \
+    && ! grep -q 'avd->seqno = 1;' "$f"; then
+    python3 - "$f" <<'PYEOF'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8", errors="surrogateescape") as f:
+    text = f.read()
+
+match = re.search(r"void susfs_security_compute_av_user\(", text)
+if not match:
+    raise SystemExit("SUSFS AV helper not found")
+end = text.find("\n}\n", match.start())
+if end < 0:
+    raise SystemExit("SUSFS AV helper is incomplete")
+body = text[match.start():end]
+needle = "\tavd_init(policy, avd);"
+if body.count(needle) != 1:
+    raise SystemExit("unexpected SUSFS AV initialization")
+body = body.replace(needle, needle + "\n\tavd->seqno = 1;", 1)
+text = text[:match.start()] + body + text[end:]
+with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+    f.write(text)
+PYEOF
+    echo "$f: SUSFS access results now report SELinux sequence 1"
+  fi
+done
+
+for f in security/selinux/hooks.c security/selinux/selinuxfs.c; do
+  [ -f "$f" ] || continue
+  if grep -q 'current_uid()\.val < 90000' "$f"; then
+    echo "$f: sandbox UIDs already excluded; skipping"
+    continue
+  fi
+  n=$(grep -c 'current_uid()\.val >= 10000' "$f" 2>/dev/null || true)
+  if [ "${n:-0}" -gt 0 ]; then
+    sed -i 's/current_uid()\.val >= 10000/current_uid().val >= 10000 \&\& current_uid().val < 90000/g' "$f"
+    echo "$f: excluded sandbox UIDs ($n site(s))"
+  fi
+done
+
+for f in security/selinux/hooks.c security/selinux/selinuxfs.c; do
+  [ -f "$f" ] || continue
+  if grep -q 'ksu_selinux_hide_running' "$f" \
+    && ! grep -q 'current_uid()\.val < 90000' "$f"; then
+    echo "::error::$f has a SELinux hide gate without the < 90000 sandbox exclusion"
+    exit 1
+  fi
+done
+
+if [ -f fs/susfs.c ] && grep -qF 'void susfs_add_sus_path(void __user **user_info)' fs/susfs.c \
+  && ! grep -qF 'SUSFS_SUS_PATH_LOOP_FALLBACK' fs/susfs.c; then
+  python3 - <<'PYEOF'
+p = "fs/susfs.c"
+s = open(p, encoding="utf-8", errors="surrogateescape").read()
+old1 = "void susfs_add_sus_path(void __user **user_info) {"
+new1 = "void susfs_add_sus_path_loop(void __user **user_info);\n" + old1
+if s.count(old1) != 1:
+    print("::warning::fs/susfs.c: unexpected susfs_add_sus_path signature; skipping")
+else:
+    s = s.replace(old1, new1, 1)
+    old2 = ("\tif (copy_from_user(&info, (struct st_susfs_sus_path __user*)*user_info, sizeof(info))) {\n"
+            "\t\tinfo.err = -EFAULT;\n"
+            "\t\tgoto out_copy_to_user;\n"
+            "\t}\n\n"
+            "\tinfo.err = kern_path(info.target_pathname, LOOKUP_FOLLOW, &path);\n"
+            "\tif (info.err) {\n"
+            "\t\tSUSFS_LOGE(\"failed opening file '%s'\\n\", info.target_pathname);\n"
+            "\t\tgoto out_copy_to_user;\n"
+            "\t}\n")
+    new2 = ("\tif (copy_from_user(&info, (struct st_susfs_sus_path __user*)*user_info, sizeof(info))) {\n"
+            "\t\tinfo.err = -EFAULT;\n"
+            "\t\tgoto out_copy_to_user;\n"
+            "\t}\n\n"
+            "\tinfo.err = kern_path(info.target_pathname, LOOKUP_FOLLOW, &path);\n"
+            "\tif (info.err) {\n"
+            "\t\tSUSFS_LOGE(\"failed opening '%s' in current ns, fallback to sus_path_loop\\n\", info.target_pathname);\n"
+            "\t\t/* SUSFS_SUS_PATH_LOOP_FALLBACK */\n"
+            "\t\tsusfs_add_sus_path_loop(user_info);\n"
+            "\t\treturn;\n"
+            "\t}\n")
+    if s.count(old2) != 1:
+        print("::warning::fs/susfs.c: unexpected susfs_add_sus_path body; skipping fallback")
+    else:
+        open(p, "w", encoding="utf-8", errors="surrogateescape").write(s.replace(old2, new2, 1))
+        print("fs/susfs.c: added the SUSFS path-hiding LOOP fallback")
+PYEOF
+  grep -n 'SUSFS_SUS_PATH_LOOP_FALLBACK' fs/susfs.c | head
+else
+  echo "::warning::fs/susfs.c has no susfs_add_sus_path; skipping path-hiding fallback"
+fi
+
+if [[ -f fs/unicode/mkutf8data.c.rej ]] && ! grep -q 'ignore_init' fs/unicode/mkutf8data.c; then
+  echo "Dropping the expected fs/unicode .rej (fix already present upstream)"
+  rm -f fs/unicode/*.rej
+fi
+
+mapfile -t SUSFS_REJ_FILES < <(list_untracked_rej)
+SUSFS_REJ_COUNT=${#SUSFS_REJ_FILES[@]}
+if [ "$SUSFS_REJ_COUNT" -gt 0 ]; then
+  echo "::warning title=SUSFS patch conflicts::The SUSFS patch left ${SUSFS_REJ_COUNT} .rej file(s); see the Rejects artifact"
+  printf '%s\n' "${SUSFS_REJ_FILES[@]}"
+fi
+
+for SUSFS_SRC in fs/proc/task_mmu.c fs/namespace.c; do
+  [[ -f "$SUSFS_SRC" ]] || continue
+  if grep -qE 'SUSFS_IS_INODE_|CL_COPY_MNT_NS' "$SUSFS_SRC" \
+    && ! grep -qF '#include <linux/susfs_def.h>' "$SUSFS_SRC"; then
+    echo "::error::$SUSFS_SRC uses SUSFS macros but does not include linux/susfs_def.h"
+    exit 1
+  fi
+done

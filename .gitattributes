@@ -1,0 +1,2 @@
+security_patch/*.patch -whitespace
+scripts/sukisu_compat/*.patch -whitespace
