@@ -608,7 +608,9 @@ jobs:
           enable_config CONFIG_POSIX_MQUEUE
           enable_config CONFIG_IPC_NS
           enable_config CONFIG_PID_NS
+          enable_config CONFIG_USER_NS
           enable_config CONFIG_DEVTMPFS
+          enable_config CONFIG_MACVLAN
           enable_config_if_defined CONFIG_NETFILTER_XT_MATCH_ADDRTYPE
           enable_config_if_defined CONFIG_NETFILTER_XT_TARGET_LOG
           enable_config_if_defined CONFIG_NETFILTER_XT_MATCH_RECENT
@@ -1249,8 +1251,17 @@ jobs:
           if [ "${{ inputs.use_nomount }}" = "true" ]; then
             require CONFIG_NOMOUNT y
           fi
-          if [ "${{ inputs.use_droidspaces }}" = "true" ] && [ "${{ inputs.use_ntsync }}" = "true" ]; then
-            require CONFIG_NTSYNC y
+          if [ "${{ inputs.use_droidspaces }}" = "true" ]; then
+            require CONFIG_SYSVIPC y
+            require CONFIG_POSIX_MQUEUE y
+            require CONFIG_IPC_NS y
+            require CONFIG_PID_NS y
+            require CONFIG_USER_NS y
+            require CONFIG_DEVTMPFS y
+            require CONFIG_MACVLAN y
+            if [ "${{ inputs.use_ntsync }}" = "true" ]; then
+              require CONFIG_NTSYNC y
+            fi
           fi
           if [ "${{ inputs.use_net_enhance }}" = "true" ]; then
             for sym in \

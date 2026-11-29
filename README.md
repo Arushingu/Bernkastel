@@ -39,7 +39,7 @@ The workflow is contained in a single file (`.github/workflows/build.yml`) trigg
 | `use_adios` | boolean | `true` | Enable ADIOS 3.2.0 I/O scheduler with BFQ/mq-deadline defaults (ADIOS is built in, not default) |
 | `use_lifo_accept` | boolean | `true` | Enable LIFO wakeup order for `accept()` |
 | `use_thp_advise` | boolean | `true` | Set shmem/tmpfs transparent hugepage default to `ADVISE` |
-| `use_droidspaces` | boolean | `true` | Enable Droidspaces container support (SYSVIPC, IPC/PID namespaces, netfilter options) |
+| `use_droidspaces` | boolean | `true` | Enable Droidspaces container support (SYSVIPC, IPC/PID/user namespaces, macvlan, netfilter options) |
 | `use_ntsync` | boolean | `true` | Enable NTSync for Droidspaces (requires `use_droidspaces`) |
 | `use_nomount` | boolean | `true` | Integrate NoMount kernel support and fetch the latest NoMount metamodule |
 | `cve_2026_43499_patch` | boolean | `true` | Apply the CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain |
@@ -90,7 +90,7 @@ The `version` input controls the local version suffix appended to `6.12.38` and 
 
 Droidspaces container support and NTSync are exposed as two separate boolean inputs in `.github/workflows/build.yml`, both enabled by default:
 
-- `use_droidspaces: true` clones `Droidspaces-OSS`, applies the 6.12 SYSVIPC kABI patch, exports `init_ipc_ns` and `put_ipc_ns`, and enables the required namespace and netfilter kernel options.
+- `use_droidspaces: true` clones `Droidspaces-OSS`, applies the 6.12 SYSVIPC kABI patch, exports `init_ipc_ns` and `put_ipc_ns`, and enables the required namespace (`CONFIG_IPC_NS`, `CONFIG_PID_NS`, `CONFIG_USER_NS`), networking (`CONFIG_MACVLAN`, netfilter), and `CONFIG_DEVTMPFS` kernel options. `CONFIG_CGROUP_PIDS` is intentionally left disabled to preserve GKI 6.12 kABI compatibility with stock vendor modules.
 - `use_ntsync: true` applies the NTSync patches for `android16-6.12` (with local Kconfig/Makefile wiring fallback) and enables `CONFIG_NTSYNC=y` whenever `use_droidspaces` is also `true`.
 
 There is no numeric `678` selector in this repository; enabling both `use_droidspaces` and `use_ntsync` (the default configuration) provides the Droidspaces + NTSync build.
