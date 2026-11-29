@@ -1045,6 +1045,10 @@ jobs:
           fi
 
           sed -i 's/check_defconfig//' ./common/build.config.gki
+          python3 "$GITHUB_WORKSPACE/scripts/kleaf_fixes/disable_check_defconfig.py" \
+            ./common/BUILD.bazel \
+            ./build/kernel/kleaf/common_kernels.bzl \
+            ./build/kernel/kleaf/impl/common_kernels.bzl
 
       - name: Set HZ=1000
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -1230,6 +1234,7 @@ jobs:
             fi
           }
 
+          require CONFIG_KALLSYMS_ALL y
           require CONFIG_TMPFS_XATTR y
           require CONFIG_TMPFS_POSIX_ACL y
           require CONFIG_BPF_SYSCALL y
