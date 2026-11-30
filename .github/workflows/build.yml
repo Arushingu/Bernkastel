@@ -500,12 +500,19 @@ jobs:
           fi
 
           bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU
+          KSU_REPO_URL=$(git -C KernelSU remote get-url origin 2>/dev/null | sed 's|/*$||; s|\.git$||' || true)
+          [ -n "$KSU_REPO_URL" ] || KSU_REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU"
+          KSU_BRANCH_COMMIT_FULL=$(git -C KernelSU rev-parse HEAD)
           KSU_BRANCH_COMMIT=$(git -C KernelSU rev-parse --short=12 HEAD)
-          KSU_MAIN_COMMIT=$(git -C KernelSU rev-parse --short=12 "${KSU_COMMIT:-origin/main}" 2>/dev/null || echo "$KSU_BRANCH_COMMIT")
+          KSU_MAIN_COMMIT_FULL=$(git -C KernelSU rev-parse "${KSU_COMMIT:-origin/main}" 2>/dev/null || echo "$KSU_BRANCH_COMMIT_FULL")
+          KSU_MAIN_COMMIT=$(git -C KernelSU rev-parse --short=12 "$KSU_MAIN_COMMIT_FULL" 2>/dev/null || echo "$KSU_BRANCH_COMMIT")
           KSU_LATEST_COMMIT_DATE=$(git -C KernelSU log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
           {
+            echo "KSU_REPO_URL=$KSU_REPO_URL"
             echo "KSU_BRANCH_COMMIT=$KSU_BRANCH_COMMIT"
+            echo "KSU_BRANCH_COMMIT_FULL=$KSU_BRANCH_COMMIT_FULL"
             echo "KSU_MAIN_COMMIT=$KSU_MAIN_COMMIT"
+            echo "KSU_MAIN_COMMIT_FULL=$KSU_MAIN_COMMIT_FULL"
             echo "KSU_LATEST_COMMIT_DATE=$KSU_LATEST_COMMIT_DATE"
           } >> "$GITHUB_ENV"
 
@@ -535,11 +542,13 @@ jobs:
             echo "Checking out pinned SUSFS commit: $SUSFS_COMMIT"
             git -C susfs4ksu checkout "$SUSFS_COMMIT"
           fi
+          SUSFS_HEAD_COMMIT_FULL=$(git -C susfs4ksu rev-parse HEAD)
           SUSFS_HEAD_COMMIT=$(git -C susfs4ksu rev-parse --short=12 HEAD)
-          echo "SUSFS commit: $(git -C susfs4ksu rev-parse HEAD)"
+          echo "SUSFS commit: $SUSFS_HEAD_COMMIT_FULL"
           SUSFS_LATEST_COMMIT_DATE=$(git -C susfs4ksu log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
           {
             echo "SUSFS_HEAD_COMMIT=$SUSFS_HEAD_COMMIT"
+            echo "SUSFS_HEAD_COMMIT_FULL=$SUSFS_HEAD_COMMIT_FULL"
             echo "SUSFS_LATEST_COMMIT_DATE=$SUSFS_LATEST_COMMIT_DATE"
           } >> "$GITHUB_ENV"
 
@@ -1527,17 +1536,37 @@ jobs:
           [ "${#FILES[@]}" -gt 0 ] || { echo "::error::No release files staged"; exit 1; }
 
           RELEASE_TAG="${AK3_NAME}-$(date -u '+%Y%m%d-%H%M')"
-          KERNEL_COMMIT=$(git -C "$KERNEL_ROOT/common" rev-parse --short=12 HEAD 2>/dev/null || echo "unknown")
-          REPO_SHORT_SHA="${GITHUB_SHA:0:12}"
-          if [ "${KSU_BRANCH_COMMIT:-}" = "${KSU_MAIN_COMMIT:-}" ]; then
-            KSU_COMMIT_INFO="\`${KSU_BRANCH_COMMIT:-unknown}\`"
+          KERNEL_COMMIT_FULL=$(git -C "$KERNEL_ROOT/common" rev-parse HEAD 2>/dev/null || true)
+          KERNEL_COMMIT=$(git -C "$KERNEL_ROOT/common" rev-parse --short=12 HEAD 2>/dev/null || true)
+          if [ -n "$KERNEL_COMMIT_FULL" ] && [ -n "$KERNEL_COMMIT" ]; then
+            KERNEL_COMMIT_LINK="[\`${KERNEL_COMMIT}\`](https://android.googlesource.com/kernel/common/+/${KERNEL_COMMIT_FULL})"
           else
-            KSU_COMMIT_INFO="\`${BRANCH:-builtin}\` \`${KSU_BRANCH_COMMIT:-unknown}\` / \`main\` \`${KSU_MAIN_COMMIT:-unknown}\`"
+            KERNEL_COMMIT_LINK="\`unknown\`"
+          fi
+          KSU_URL="${KSU_REPO_URL:-https://git.zako.shirkneko.top:20004/shirkneko/SukiSU}"
+          if [ -n "${KSU_BRANCH_COMMIT_FULL:-}" ] && [ -n "${KSU_BRANCH_COMMIT:-}" ]; then
+            KSU_BRANCH_LINK="[\`${KSU_BRANCH_COMMIT}\`](${KSU_URL}/commit/${KSU_BRANCH_COMMIT_FULL})"
+          else
+            KSU_BRANCH_LINK="\`unknown\`"
+          fi
+          if [ -n "${KSU_MAIN_COMMIT_FULL:-}" ] && [ -n "${KSU_MAIN_COMMIT:-}" ]; then
+            KSU_MAIN_LINK="[\`${KSU_MAIN_COMMIT}\`](${KSU_URL}/commit/${KSU_MAIN_COMMIT_FULL})"
+          else
+            KSU_MAIN_LINK="\`unknown\`"
+          fi
+          if [ "${KSU_BRANCH_COMMIT_FULL:-}" = "${KSU_MAIN_COMMIT_FULL:-}" ]; then
+            KSU_COMMIT_INFO="${KSU_BRANCH_LINK}"
+          else
+            KSU_COMMIT_INFO="\`${BRANCH:-builtin}\` ${KSU_BRANCH_LINK} / \`main\` ${KSU_MAIN_LINK}"
           fi
           if [ "${{ inputs.enable_susfs }}" = "true" ]; then
-            SUSFS_INFO="true (\`${SUSFS_HEAD_COMMIT:-unknown}\`, \`${SUSFS_LATEST_COMMIT_DATE:-unknown}\`)"
+            if [ -n "${SUSFS_HEAD_COMMIT_FULL:-}" ] && [ -n "${SUSFS_HEAD_COMMIT:-}" ]; then
+              SUSFS_INFO="\`true\` ([\`${SUSFS_HEAD_COMMIT}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${SUSFS_HEAD_COMMIT_FULL}))"
+            else
+              SUSFS_INFO="\`true\` (\`unknown\`)"
+            fi
           else
-            SUSFS_INFO="false (disabled)"
+            SUSFS_INFO="\`false\` (disabled)"
           fi
           {
             echo "## ${AK3_NAME}"
@@ -1550,9 +1579,8 @@ jobs:
             echo ""
             echo "| Component | Details |"
             echo "| :--- | :--- |"
-            echo "| Repo commit | [\`${REPO_SHORT_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) |"
-            echo "| Kernel | \`6.12.38\` (\`android16-6.12-2025-09\`, commit \`${KERNEL_COMMIT}\`, \`HZ=1000\`, \`--lto=none\`) |"
-            echo "| SukiSU-Nova | HEAD (${KSU_COMMIT_INFO}, \`${KSU_LATEST_COMMIT_DATE:-unknown}\`) |"
+            echo "| Kernel | \`6.12.38\` (\`android16-6.12-2025-09\`, ${KERNEL_COMMIT_LINK}, \`HZ=1000\`, \`--lto=none\`) |"
+            echo "| SukiSU-Nova | HEAD (${KSU_COMMIT_INFO}) |"
             echo "| SUSFS | ${SUSFS_INFO} |"
             echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
             echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` |"
