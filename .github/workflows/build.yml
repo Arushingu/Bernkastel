@@ -509,8 +509,14 @@ jobs:
           fi
 
           bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU
+          KSU_BRANCH_COMMIT=$(git -C KernelSU rev-parse --short=12 HEAD)
+          KSU_MAIN_COMMIT=$(git -C KernelSU rev-parse --short=12 "${KSU_COMMIT:-origin/main}" 2>/dev/null || echo "$KSU_BRANCH_COMMIT")
           KSU_LATEST_COMMIT_DATE=$(git -C KernelSU log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
-          echo "KSU_LATEST_COMMIT_DATE=$KSU_LATEST_COMMIT_DATE" >> "$GITHUB_ENV"
+          {
+            echo "KSU_BRANCH_COMMIT=$KSU_BRANCH_COMMIT"
+            echo "KSU_MAIN_COMMIT=$KSU_MAIN_COMMIT"
+            echo "KSU_LATEST_COMMIT_DATE=$KSU_LATEST_COMMIT_DATE"
+          } >> "$GITHUB_ENV"
 
       - name: Clone SUSFS
         if: inputs.enable_susfs
@@ -538,9 +544,13 @@ jobs:
             echo "Checking out pinned SUSFS commit: $SUSFS_COMMIT"
             git -C susfs4ksu checkout "$SUSFS_COMMIT"
           fi
+          SUSFS_HEAD_COMMIT=$(git -C susfs4ksu rev-parse --short=12 HEAD)
           echo "SUSFS commit: $(git -C susfs4ksu rev-parse HEAD)"
           SUSFS_LATEST_COMMIT_DATE=$(git -C susfs4ksu log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
-          echo "SUSFS_LATEST_COMMIT_DATE=$SUSFS_LATEST_COMMIT_DATE" >> "$GITHUB_ENV"
+          {
+            echo "SUSFS_HEAD_COMMIT=$SUSFS_HEAD_COMMIT"
+            echo "SUSFS_LATEST_COMMIT_DATE=$SUSFS_LATEST_COMMIT_DATE"
+          } >> "$GITHUB_ENV"
 
       - name: Compute AnyKernel3 name
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -1535,6 +1545,18 @@ jobs:
           [ "${#FILES[@]}" -gt 0 ] || { echo "::error::No release files staged"; exit 1; }
 
           RELEASE_TAG="${AK3_NAME}-$(date -u '+%Y%m%d-%H%M')"
+          KERNEL_COMMIT=$(git -C "$KERNEL_ROOT/common" rev-parse --short=12 HEAD 2>/dev/null || echo "unknown")
+          REPO_SHORT_SHA="${GITHUB_SHA:0:12}"
+          if [ "${KSU_BRANCH_COMMIT:-}" = "${KSU_MAIN_COMMIT:-}" ]; then
+            KSU_COMMIT_INFO="\`${KSU_BRANCH_COMMIT:-unknown}\`"
+          else
+            KSU_COMMIT_INFO="\`${BRANCH:-builtin}\` \`${KSU_BRANCH_COMMIT:-unknown}\` / \`main\` \`${KSU_MAIN_COMMIT:-unknown}\`"
+          fi
+          if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+            SUSFS_INFO="true (\`${SUSFS_HEAD_COMMIT:-unknown}\`, \`${SUSFS_LATEST_COMMIT_DATE:-unknown}\`)"
+          else
+            SUSFS_INFO="false (disabled)"
+          fi
           {
             echo "## ${AK3_NAME}"
             echo ""
@@ -1544,9 +1566,10 @@ jobs:
             echo ""
             echo "### Build Info"
             echo ""
-            echo "- **Kernel:** \`6.12.38\` (\`android16-6.12-2025-09\`, \`HZ=1000\`, \`--lto=${{ inputs.lto_mode }}\`)"
-            echo "- **SukiSU-Nova:** HEAD (\`${KSU_LATEST_COMMIT_DATE:-unknown}\`)"
-            echo "- **SUSFS:** ${{ inputs.enable_susfs }} (\`${SUSFS_LATEST_COMMIT_DATE:-disabled}\`)"
+            echo "- **Repo commit:** [\`${REPO_SHORT_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
+            echo "- **Kernel:** \`6.12.38\` (\`android16-6.12-2025-09\`, commit \`${KERNEL_COMMIT}\`, \`HZ=1000\`, \`--lto=${{ inputs.lto_mode }}\`)"
+            echo "- **SukiSU-Nova:** HEAD (${KSU_COMMIT_INFO}, \`${KSU_LATEST_COMMIT_DATE:-unknown}\`)"
+            echo "- **SUSFS:** ${SUSFS_INFO}"
             echo "- **BORE (testing 7.0.1r2):** ${{ inputs.use_bore }}"
             echo "- **ADIOS (testing 4.0.0-rc1):** ${{ inputs.use_adios }}"
             echo "- **BBG:** ${{ inputs.use_bbg }} | **NoMount:** ${{ inputs.use_nomount }}"
