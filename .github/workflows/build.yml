@@ -520,11 +520,11 @@ jobs:
         if: inputs.enable_susfs
         run: |
           set -euo pipefail
-          SUSFS_BRANCH="gki-android16-6.12"
+          SUSFS_BRANCH="gki-android16-6.12-dev"
 
           clone_susfs() {
             rm -rf -- susfs4ksu || return 1
-            git clone https://gitlab.com/simonpunk/susfs4ksu.git -b "$SUSFS_BRANCH" susfs4ksu
+            git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git -b "$SUSFS_BRANCH" susfs4ksu
           }
 
           for ATTEMPT in 1 2 3 4 5; do
@@ -537,16 +537,12 @@ jobs:
             sleep "$DELAY"
           done
 
-          SUSFS_COMMIT=$(grep '^gki-android16-6.12=' config/config | cut -d= -f2 || true)
-          if [ -n "$SUSFS_COMMIT" ]; then
-            echo "Checking out pinned SUSFS commit: $SUSFS_COMMIT"
-            git -C susfs4ksu checkout "$SUSFS_COMMIT"
-          fi
           SUSFS_HEAD_COMMIT_FULL=$(git -C susfs4ksu rev-parse HEAD)
           SUSFS_HEAD_COMMIT=$(git -C susfs4ksu rev-parse --short=12 HEAD)
           echo "SUSFS commit: $SUSFS_HEAD_COMMIT_FULL"
           SUSFS_LATEST_COMMIT_DATE=$(git -C susfs4ksu log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
           {
+            echo "SUSFS_BRANCH=$SUSFS_BRANCH"
             echo "SUSFS_HEAD_COMMIT=$SUSFS_HEAD_COMMIT"
             echo "SUSFS_HEAD_COMMIT_FULL=$SUSFS_HEAD_COMMIT_FULL"
             echo "SUSFS_LATEST_COMMIT_DATE=$SUSFS_LATEST_COMMIT_DATE"

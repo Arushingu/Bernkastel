@@ -8,7 +8,7 @@ Personal GitHub Actions workflow for building an Android 16 GKI `6.12.38` (`andr
 ## What's in it
 
 - **Base:** Google ACK `common-android16-6.12-2025-09` (`6.12.38`, `arm64`, `HZ=1000`, `--lto=none`)
-- **Root & hiding:** SukiSU-Nova HEAD (`builtin` branch when SUSFS is on, `main` when off), SUSFS (pinned in `config/config`), Baseband Guard (BBG), NoMount
+- **Root & hiding:** SukiSU-Nova HEAD (`builtin` branch when SUSFS is on, `main` when off), SUSFS (`gki-android16-6.12-dev` HEAD), Baseband Guard (BBG), NoMount
 - **Schedulers & patches (testing):**
   - BORE `7.0.1r2` CPU scheduler (state relocated to KABI slot 8 to keep GKI kABI intact)
   - ADIOS `4.0.0-rc1` I/O scheduler (compiled in; BFQ/mq-deadline kept as defaults)
