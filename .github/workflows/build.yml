@@ -30,6 +30,14 @@ on:
         required: false
         type: boolean
         default: false
+      lto_mode:
+        description: "Clang LTO mode (thin = ThinLTO default, none = faster debug build)"
+        required: true
+        type: choice
+        options:
+          - "thin"
+          - "none"
+        default: "thin"
       enable_susfs:
         description: "SUSFS (SukiSU-Nova builtin branch)"
         required: false
@@ -187,7 +195,7 @@ jobs:
     name: 6.12.38-2025-09
     needs: get-manager
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     env:
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
@@ -216,6 +224,7 @@ jobs:
           echo "CVE fix       : ${{ inputs.cve_2026_43499_patch }}"
           echo "Kernel version: ${{ inputs.version }}"
           echo "Upload mode   : ${{ inputs.artifact_upload_mode }}"
+          echo "LTO mode      : ${{ inputs.lto_mode }}"
           echo "GitHub Release: ${{ inputs.publish_release }}"
           echo "========================================"
 
@@ -226,7 +235,7 @@ jobs:
           remove_dotnet: true
           remove_haskell: true
           remove_tool_cache: true
-          remove_swap: true
+          remove_swap: false
           remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox postgresql* temurin-* *llvm* mysql* dotnet-sdk-*"
           remove_packages_one_command: true
           remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
@@ -1169,7 +1178,7 @@ jobs:
         uses: nick-fields/retry@v4
         with:
           shell: bash
-          timeout_minutes: 60
+          timeout_minutes: 90
           max_attempts: 3
           retry_on: timeout
           command: |
@@ -1208,7 +1217,7 @@ jobs:
                 FRAG_FLAG="--defconfig_fragment=//common:arch/arm64/configs/ksu.fragment"
               fi
 
-              tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast --lto=none $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
+              tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast --lto=${{ inputs.lto_mode }} $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
               strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
 
               echo "Finished: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -1268,7 +1277,11 @@ jobs:
           require CONFIG_HZ_1000 y
           require CONFIG_NO_HZ_IDLE y
           require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
-          require CONFIG_LTO_NONE y
+          if [ "${{ inputs.lto_mode }}" = "thin" ]; then
+            require CONFIG_LTO_CLANG_THIN y
+          else
+            require CONFIG_LTO_NONE y
+          fi
 
           if [ "${{ inputs.enable_susfs }}" = "true" ]; then
             require CONFIG_KSU_SUSFS y
@@ -1526,7 +1539,7 @@ jobs:
             echo ""
             echo "### Build Info"
             echo ""
-            echo "- **Kernel:** \`6.12.38\` (\`android16-6.12-2025-09\`, \`HZ=1000\`, \`--lto=none\`)"
+            echo "- **Kernel:** \`6.12.38\` (\`android16-6.12-2025-09\`, \`HZ=1000\`, \`--lto=${{ inputs.lto_mode }}\`)"
             echo "- **SukiSU-Nova:** HEAD (\`${KSU_LATEST_COMMIT_DATE:-unknown}\`)"
             echo "- **SUSFS:** ${{ inputs.enable_susfs }} (\`${SUSFS_LATEST_COMMIT_DATE:-disabled}\`)"
             echo "- **BORE (testing 7.0.1r2):** ${{ inputs.use_bore }}"
