@@ -4,6 +4,7 @@ set -euo pipefail
 
 KSU_DIR="${1:-KernelSU}"
 MANIFEST_URLS=(
+  "https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
   "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases/tags/manager-ci"
   "https://codeberg.org/api/v1/repos/ShirkNeko/SukiSU/releases/tags/manager-ci"
 )
