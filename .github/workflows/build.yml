@@ -31,13 +31,13 @@ on:
         type: boolean
         default: false
       lto_mode:
-        description: "Clang LTO mode (thin = ThinLTO default, none = faster debug build)"
+        description: "Clang LTO mode (none = default/boot-verified, thin = experimental)"
         required: true
         type: choice
         options:
-          - "thin"
           - "none"
-        default: "thin"
+          - "thin"
+        default: "none"
       enable_susfs:
         description: "SUSFS (SukiSU-Nova builtin branch)"
         required: false
