@@ -106,4 +106,46 @@ else
   echo "No lsm_count.h or no security_add_hooks() call; skipping LSM slot reservation"
 fi
 
+UTIL_FILE="$KSU_DIR/kernel/include/util.h"
+if [ -f "$UTIL_FILE" ] && grep -qF '#define ksu_avc_has_perm_compat(...) avc_has_perm(&selinux_state, __VA_ARGS__)' "$UTIL_FILE"; then
+  python3 - "$UTIL_FILE" <<'PYEOF'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8", errors="surrogateescape") as f:
+    text = f.read()
+
+pattern = re.compile(
+    r'^(#(?:if[ \t]+defined\(KSU_COMPAT_HAS_SELINUX_STATE\)|ifdef[ \t]+KSU_COMPAT_HAS_SELINUX_STATE))[ \t]*(\r?\n)'
+    r'(#define[ \t]+ksu_avc_has_perm_compat\(\.\.\.\)[ \t]+avc_has_perm\(&selinux_state,[ \t]*__VA_ARGS__\))',
+    re.M,
+)
+
+updated, count = pattern.subn(
+    r'#if defined(KSU_COMPAT_HAS_SELINUX_STATE) && LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)\2\3',
+    text,
+)
+
+if count:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(updated)
+    print(f"util.h: guarded ksu_avc_has_perm_compat for Linux < 6.4 ({count} site(s))")
+elif "LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)" in text:
+    print("util.h: ksu_avc_has_perm_compat already version-guarded; skipping")
+else:
+    print("util.h: ksu_avc_has_perm_compat uses an updated guard; skipping")
+PYEOF
+  if awk '
+    /^#(if[ \t]+defined\(KSU_COMPAT_HAS_SELINUX_STATE\)|ifdef[ \t]+KSU_COMPAT_HAS_SELINUX_STATE)[ \t]*\r?$/ { prev = 1; next }
+    prev && /#define[ \t]+ksu_avc_has_perm_compat\(\.\.\.\)[ \t]+avc_has_perm\(&selinux_state,/ { found = 1 }
+    { prev = 0 }
+    END { exit(found ? 0 : 1) }
+  ' "$UTIL_FILE"; then
+    fail "util.h still guards ksu_avc_has_perm_compat with KSU_COMPAT_HAS_SELINUX_STATE alone"
+  fi
+else
+  echo "util.h is missing or has no selinux_state ksu_avc_has_perm_compat macro; skipping"
+fi
+
 echo "SukiSU-Nova compatibility fixes complete"
