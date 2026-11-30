@@ -102,6 +102,9 @@ normalize_exec_include_hunk
 echo "Normalizing SUSFS header context"
 python3 "$SCRIPT_DIR/normalize_trace_ctx.py" "$SUSFS_PATCH"
 
+echo "Normalizing SUSFS fs/proc/task_mmu.c context"
+python3 "$SCRIPT_DIR/normalize_task_mmu.py" "$SUSFS_PATCH"
+
 patch -p1 < "$SUSFS_PATCH" || true
 
 for f in security/selinux/ss/services.c security/selinux/hooks.c; do
@@ -219,3 +222,31 @@ for SUSFS_SRC in fs/proc/task_mmu.c fs/namespace.c; do
     exit 1
   fi
 done
+
+if [[ -f fs/proc/task_mmu.c ]]; then
+  python3 - <<'PYEOF'
+import re
+import sys
+
+src = open("fs/proc/task_mmu.c", encoding="utf-8", errors="surrogateescape").read()
+required = [
+    ("show_map_vma", r"\nshow_map_vma\("),
+    ("show_smap", r"\nstatic int show_smap\("),
+    ("show_smaps_rollup", r"\nstatic int show_smaps_rollup\("),
+    ("pagemap_read", r"\nstatic ssize_t pagemap_read\("),
+]
+missing = []
+for name, pat in required:
+    m = re.search(pat, src)
+    if not m:
+        missing.append(f"{name} (function not found)")
+        continue
+    end = src.find("\n}\n", m.start())
+    if end < 0 or "SUSFS_IS_INODE_SUS_MAP" not in src[m.start():end]:
+        missing.append(name)
+if missing:
+    print("::error::fs/proc/task_mmu.c is missing SUSFS_IS_INODE_SUS_MAP in: %s" % ", ".join(missing), file=sys.stderr)
+    sys.exit(1)
+print("fs/proc/task_mmu.c: verified SUSFS_IS_INODE_SUS_MAP in show_map_vma, show_smap, show_smaps_rollup, pagemap_read")
+PYEOF
+fi
