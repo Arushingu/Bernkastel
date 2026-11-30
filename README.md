@@ -7,7 +7,7 @@ Personal GitHub Actions workflow for building an Android 16 GKI `6.12.38` (`andr
 
 ## What's in it
 
-- **Base:** Google ACK `common-android16-6.12-2025-09` (`6.12.38`, `arm64`, `HZ=1000`, `--lto=none` default)
+- **Base:** Google ACK `common-android16-6.12-2025-09` (`6.12.38`, `arm64`, `HZ=1000`, `--lto=none`)
 - **Root & hiding:** SukiSU-Nova HEAD (`builtin` branch when SUSFS is on, `main` when off), SUSFS (pinned in `config/config`), Baseband Guard (BBG), NoMount
 - **Schedulers & patches (testing):**
   - BORE `7.0.1r2` CPU scheduler (state relocated to KABI slot 8 to keep GKI kABI intact)
@@ -28,7 +28,6 @@ Everything runs from [`.github/workflows/build.yml`](.github/workflows/build.yml
    - `build_time`: optional UTC timestamp (e.g. `Tue Dec 1 08:10:00 UTC 2026`).
    - `artifact_upload_mode`: `AnyKernel3 only` (default) or `All artifacts` (adds AVB-signed `boot.img`, `boot-gz.img`, `boot-lz4.img`).
    - `publish_release`: set `true` to also publish the zip, manager APK, NoMount zip, and boot images to [Releases](https://github.com/Arushingu/Bernkastel/releases) (default `false`).
-   - `lto_mode`: `none` (default, matches stock `android16-6.12` Rust/kABI build) or `thin` (experimental; disables Rust and may bootloop with stock vendor modules).
    - Feature toggles: `enable_susfs`, `use_bbg`, `use_net_enhance`, `use_perf_tuning`, `use_bore`, `use_adios`, `use_lifo_accept`, `use_thp_advise`, `use_droidspaces`, `use_ntsync`, `use_nomount`, `cve_2026_43499_patch`.
 
 ## Flashing
