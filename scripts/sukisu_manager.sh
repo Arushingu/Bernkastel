@@ -16,10 +16,10 @@ fail() {
 
 fetch_release_json() {
   local url="$1" attempt body http_code
-  for attempt in 1 2; do
-    body=$(curl -sSL --max-time 30 -w $'\n%{http_code}' "$url" 2>/dev/null) || {
-      echo "  request failed for $url (attempt $attempt/2)" >&2
-      [ "$attempt" -lt 2 ] && sleep 3
+  for attempt in 1 2 3; do
+    body=$(curl -sSL --http1.1 --connect-timeout 20 --max-time 30 -w $'\n%{http_code}' "$url" 2>/dev/null) || {
+      echo "  request failed for $url (attempt $attempt/3)" >&2
+      [ "$attempt" -lt 3 ] && sleep $((attempt * 3))
       continue
     }
     http_code="${body##*$'\n'}"
@@ -32,7 +32,24 @@ fetch_release_json() {
     case "$http_code" in
       401|403|404|410) return 1 ;;
     esac
-    [ "$attempt" -lt 2 ] && sleep 3
+    [ "$attempt" -lt 3 ] && sleep $((attempt * 3))
+  done
+  return 1
+}
+
+download_apk() {
+  local url="$1" dest="$2" attempt
+  for attempt in 1 2 3 4 5; do
+    rm -f "$dest"
+    if curl -fsSL --http1.1 --retry 3 --retry-delay 5 --retry-all-errors \
+      --connect-timeout 30 --speed-limit 1024 --speed-time 30 --max-time 300 \
+      -o "$dest" "$url" \
+      && [ -s "$dest" ] && unzip -t "$dest" >/dev/null 2>&1; then
+      return 0
+    fi
+    echo "  download failed for $(basename "$dest") (attempt $attempt/5); retrying..." >&2
+    rm -f "$dest"
+    [ "$attempt" -lt 5 ] && sleep $((attempt * 5))
   done
   return 1
 }
@@ -105,7 +122,9 @@ mkdir -p manager-artifacts
 while IFS=$'\t' read -r NAME URL; do
   NAME="${NAME%$'\r'}"
   URL="${URL%$'\r'}"
-  curl -fsSL --retry 3 --max-time 300 -o "manager-artifacts/$(basename "$NAME")" "$URL"
+  DEST="manager-artifacts/$(basename "$NAME")"
+  echo "Downloading $(basename "$NAME")..."
+  download_apk "$URL" "$DEST" || fail "Failed to download SukiSU-Nova APK: $(basename "$NAME")"
 done <<< "$ASSETS"
 
 echo "SukiSU-Nova $TAG: manager $VERSION, kernel version commit ${COMMIT:-unpinned}"

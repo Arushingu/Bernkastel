@@ -26,16 +26,22 @@ read_uapi() {
   grep -ohE 'KERNEL_SU_UAPI_VERSION[^0-9]*[0-9]+' "$1" | grep -oE '[0-9]+' | tail -n 1
 }
 
-MAIN_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/uapi/supercall.h"
+MAIN_URLS=(
+  "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/uapi/supercall.h"
+  "https://codeberg.org/ShirkNeko/SukiSU/raw/branch/main/uapi/supercall.h"
+)
 MAIN_FILE=$(mktemp)
-for ATTEMPT in 1 2 3; do
-  if curl -sL --fail --max-time 60 -o "$MAIN_FILE" "$MAIN_URL" && [ -s "$MAIN_FILE" ]; then
-    break
-  fi
-  echo "Failed to fetch main uapi/supercall.h; retrying ($ATTEMPT/3)..."
-  sleep 5
+for MAIN_URL in "${MAIN_URLS[@]}"; do
+  for ATTEMPT in 1 2 3; do
+    if curl -fsSL --http1.1 --connect-timeout 20 --speed-limit 512 --speed-time 20 --max-time 60 -o "$MAIN_FILE" "$MAIN_URL" && [ -s "$MAIN_FILE" ]; then
+      break 2
+    fi
+    echo "Failed to fetch main uapi/supercall.h from $MAIN_URL; retrying ($ATTEMPT/3)..."
+    rm -f "$MAIN_FILE"
+    [ "$ATTEMPT" -lt 3 ] && sleep 5
+  done
 done
-[ -s "$MAIN_FILE" ] || fail "Unable to fetch main uapi/supercall.h"
+[ -s "$MAIN_FILE" ] || fail "Unable to fetch main uapi/supercall.h from any mirror"
 
 MAIN_UAPI=$(read_uapi "$MAIN_FILE")
 CUR_UAPI=$(read_uapi "$UAPI_FILE")

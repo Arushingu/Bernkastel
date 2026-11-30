@@ -113,8 +113,23 @@ jobs:
         id: manager
         continue-on-error: true
         run: |
-          git clone https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git KernelSU \
-            || { rm -rf KernelSU; git clone https://codeberg.org/ShirkNeko/SukiSU.git KernelSU; }
+          set -euo pipefail
+          CLONED=false
+          for REPO_URL in \
+            "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git" \
+            "https://codeberg.org/ShirkNeko/SukiSU.git"; do
+            for ATTEMPT in 1 2 3; do
+              rm -rf KernelSU
+              echo "Cloning $REPO_URL (attempt $ATTEMPT/3)..."
+              if git -c http.version=HTTP/1.1 clone --filter=blob:none --no-checkout \
+                --single-branch -b main "$REPO_URL" KernelSU; then
+                CLONED=true
+                break 2
+              fi
+              [ "$ATTEMPT" -lt 3 ] && sleep $((ATTEMPT * 5))
+            done
+          done
+          [ "$CLONED" = "true" ] || { echo "::warning::Unable to clone SukiSU-Nova from any mirror"; exit 1; }
           bash scripts/sukisu_manager.sh KernelSU
 
       - name: Fetch NoMount metamodule
@@ -316,6 +331,7 @@ jobs:
         run: |
           git config --global user.name "BuildBot"
           git config --global user.email "buildbot@users.noreply.github.com"
+          git config --global http.version HTTP/1.1
           git config --global http.lowSpeedLimit 1000
           git config --global http.lowSpeedTime 180
 
@@ -446,23 +462,30 @@ jobs:
           for KSU_SETUP_URL in \
             "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" \
             "https://codeberg.org/ShirkNeko/SukiSU/raw/branch/main/kernel/setup.sh"; do
-            if SETUP_SCRIPT=$(curl -fsSL --retry 2 --max-time 30 "$KSU_SETUP_URL"); then
-              if printf '%s\n' "$SETUP_SCRIPT" | bash -s -- "$BRANCH"; then
-                KSU_SETUP_OK=true
-                break
+            for ATTEMPT in 1 2 3; do
+              if SETUP_SCRIPT=$(curl -fsSL --http1.1 --retry 2 --retry-all-errors --connect-timeout 20 --max-time 30 "$KSU_SETUP_URL"); then
+                if printf '%s\n' "$SETUP_SCRIPT" | bash -s -- "$BRANCH"; then
+                  KSU_SETUP_OK=true
+                  break 2
+                fi
+                rm -rf KernelSU
               fi
-              rm -rf KernelSU
-            fi
-            echo "::warning::SukiSU setup failed from $KSU_SETUP_URL; trying next mirror..."
+              echo "::warning::SukiSU setup failed from $KSU_SETUP_URL (attempt $ATTEMPT/3)"
+              [ "$ATTEMPT" -lt 3 ] && sleep $((ATTEMPT * 5))
+            done
           done
           [ "$KSU_SETUP_OK" = "true" ] || ksu_fail "Unable to set up SukiSU-Nova from any mirror"
 
           if [ -n "$KSU_COMMIT" ]; then
             git -C KernelSU fetch origin "$KSU_COMMIT" 2>/dev/null \
               || echo "Commit already present in the local clone"
-            git -C KernelSU cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null \
-              || ksu_fail "Manager commit $KSU_COMMIT is not available in the KernelSU clone"
+            if ! git -C KernelSU cat-file -e "$KSU_COMMIT^{commit}" 2>/dev/null; then
+              echo "::warning::Manager commit $KSU_COMMIT is not available in the KernelSU clone; using branch default version"
+              KSU_COMMIT=""
+            fi
+          fi
 
+          if [ -n "$KSU_COMMIT" ]; then
             KSU_COUNT=$(git -C KernelSU rev-list --count "$KSU_COMMIT")
             KSU_VERSION_SOURCE=""
             for f in KernelSU/kernel/kbuild-config/version.mk KernelSU/kernel/Kbuild KernelSU/kernel/Makefile; do
