@@ -148,4 +148,58 @@ else
   echo "util.h is missing or has no selinux_state ksu_avc_has_perm_compat macro; skipping"
 fi
 
+CFLAGS_MK="$KSU_DIR/kernel/kbuild-config/cflags.mk"
+if [ -f "$CFLAGS_MK" ] && grep -qE '(^|[[:space:]])-g0([[:space:]]|$)' "$CFLAGS_MK"; then
+  python3 - "$CFLAGS_MK" <<'PYEOF'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8", errors="surrogateescape") as f:
+    text = f.read()
+
+if "CONFIG_GENDWARFKSYMS" in text:
+    print("cflags.mk: -g0 already guarded for CONFIG_GENDWARFKSYMS; skipping")
+    raise SystemExit(0)
+
+pattern = re.compile(
+    r'^([ \t]*CFLAGS_(?:core/)?init\.o[ \t]*\+=[ \t]*)(.*?)(\r?\n|$)',
+    re.M,
+)
+
+changed = 0
+
+def repl(match):
+    global changed
+    prefix, flags, nl = match.group(1), match.group(2), match.group(3)
+    tokens = flags.split()
+    if "-g0" not in tokens:
+        return match.group(0)
+    changed += 1
+    eol = nl or "\n"
+    rest = [tok for tok in tokens if tok != "-g0"]
+    guard = (
+        f"ifneq ($(CONFIG_GENDWARFKSYMS),y){eol}"
+        f"{prefix}-g0{eol}"
+        f"endif{eol}"
+    )
+    if rest:
+        return guard + f"{prefix}{' '.join(rest)}{nl}"
+    return guard
+
+updated = pattern.sub(repl, text)
+if changed:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(updated)
+    print(f"cflags.mk: guarded -g0 behind !CONFIG_GENDWARFKSYMS ({changed} site(s))")
+else:
+    print("cflags.mk: no -g0 flag found on CFLAGS_core/init.o; skipping")
+PYEOF
+  if ! grep -q 'CONFIG_GENDWARFKSYMS' "$CFLAGS_MK"; then
+    fail "cflags.mk still passes -g0 without a CONFIG_GENDWARFKSYMS guard"
+  fi
+else
+  echo "cflags.mk is missing or does not pass -g0; skipping"
+fi
+
 echo "SukiSU-Nova compatibility fixes complete"
