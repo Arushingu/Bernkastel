@@ -350,13 +350,7 @@ jobs:
 
           if [ "${{ inputs.use_droidspaces }}" = "true" ]; then
             clone_with_retry https://github.com/ravindu644/Droidspaces-OSS.git /tmp/Droidspaces-OSS --depth=1
-            DROIDSPACES_COMMIT_FULL=$(git -C /tmp/Droidspaces-OSS rev-parse HEAD 2>/dev/null || true)
-            DROIDSPACES_COMMIT=$(git -C /tmp/Droidspaces-OSS rev-parse --short=12 HEAD 2>/dev/null || true)
-            {
-              echo "DROIDSPACES_PATCHES=/tmp/Droidspaces-OSS/Documentation/resources/kernel-patches/GKI"
-              echo "DROIDSPACES_COMMIT=$DROIDSPACES_COMMIT"
-              echo "DROIDSPACES_COMMIT_FULL=$DROIDSPACES_COMMIT_FULL"
-            } >> "$GITHUB_ENV"
+            echo "DROIDSPACES_PATCHES=/tmp/Droidspaces-OSS/Documentation/resources/kernel-patches/GKI" >> "$GITHUB_ENV"
           fi
 
       - name: Initialize and sync kernel source
@@ -604,14 +598,6 @@ jobs:
           grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig || nomount_fail "NoMount Kconfig not registered"
 
           grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG" || echo "CONFIG_NOMOUNT=y" >> "$DEFCONFIG"
-          if [ -d NoMount/.git ]; then
-            NOMOUNT_COMMIT_FULL=$(git -C NoMount rev-parse HEAD 2>/dev/null || true)
-            NOMOUNT_COMMIT=$(git -C NoMount rev-parse --short=12 HEAD 2>/dev/null || true)
-            {
-              echo "NOMOUNT_COMMIT=$NOMOUNT_COMMIT"
-              echo "NOMOUNT_COMMIT_FULL=$NOMOUNT_COMMIT_FULL"
-            } >> "$GITHUB_ENV"
-          fi
           echo "NoMount integrated"
 
       - name: Integrate Droidspaces
@@ -806,14 +792,6 @@ jobs:
           echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
           bash "$GITHUB_WORKSPACE/scripts/bbg_fixes/fix_blkdev_helper.sh" common
-          if [ -d Baseband-guard/.git ]; then
-            BBG_COMMIT_FULL=$(git -C Baseband-guard rev-parse HEAD 2>/dev/null || true)
-            BBG_COMMIT=$(git -C Baseband-guard rev-parse --short=12 HEAD 2>/dev/null || true)
-            {
-              echo "BBG_COMMIT=$BBG_COMMIT"
-              echo "BBG_COMMIT_FULL=$BBG_COMMIT_FULL"
-            } >> "$GITHUB_ENV"
-          fi
 
       - name: Apply network enhancement
         if: inputs.use_net_enhance
@@ -1572,43 +1550,6 @@ jobs:
           else
             SUSFS_INFO="\`false\` (disabled)"
           fi
-          if [ "${{ inputs.use_bore }}" = "true" ]; then
-            BORE_INFO="\`true\` ([\`8e1b3d4081e4\`](https://github.com/firelzrd/bore-scheduler/commit/8e1b3d4081e4667513bed5888534295f79d89add))"
-          else
-            BORE_INFO="\`false\`"
-          fi
-          if [ "${{ inputs.use_adios }}" = "true" ]; then
-            ADIOS_INFO="\`true\` ([\`8e7feddde8a3\`](https://github.com/firelzrd/adios/commit/8e7feddde8a3bc5206f6592eaa16908be59bed68))"
-          else
-            ADIOS_INFO="\`false\`"
-          fi
-          if [ "${{ inputs.use_bbg }}" = "true" ]; then
-            if [ -n "${BBG_COMMIT_FULL:-}" ] && [ -n "${BBG_COMMIT:-}" ]; then
-              BBG_INFO="\`true\` ([\`${BBG_COMMIT}\`](https://github.com/vc-teahouse/Baseband-guard/commit/${BBG_COMMIT_FULL}))"
-            else
-              BBG_INFO="\`true\`"
-            fi
-          else
-            BBG_INFO="\`false\`"
-          fi
-          if [ "${{ inputs.use_nomount }}" = "true" ]; then
-            if [ -n "${NOMOUNT_COMMIT_FULL:-}" ] && [ -n "${NOMOUNT_COMMIT:-}" ]; then
-              NOMOUNT_INFO="\`true\` ([\`${NOMOUNT_COMMIT}\`](https://github.com/maxsteeel/nomount/commit/${NOMOUNT_COMMIT_FULL}))"
-            else
-              NOMOUNT_INFO="\`true\`"
-            fi
-          else
-            NOMOUNT_INFO="\`false\`"
-          fi
-          if [ "${{ inputs.use_droidspaces }}" = "true" ]; then
-            if [ -n "${DROIDSPACES_COMMIT_FULL:-}" ] && [ -n "${DROIDSPACES_COMMIT:-}" ]; then
-              DROIDSPACES_INFO="\`true\` ([\`${DROIDSPACES_COMMIT}\`](https://github.com/ravindu644/Droidspaces-OSS/commit/${DROIDSPACES_COMMIT_FULL}))"
-            else
-              DROIDSPACES_INFO="\`true\`"
-            fi
-          else
-            DROIDSPACES_INFO="\`false\`"
-          fi
           {
             echo "## ${AK3_NAME}"
             echo ""
@@ -1623,11 +1564,10 @@ jobs:
             echo "| Kernel | \`6.12.38\` (\`android16-6.12-2025-09\`, ${KERNEL_COMMIT_LINK}) |"
             echo "| SukiSU-Nova | \`${BRANCH:-builtin}\` (${KSU_COMMIT_LINK}) |"
             echo "| SUSFS | ${SUSFS_INFO} |"
-            echo "| BORE (testing 7.0.1r2) | ${BORE_INFO} |"
-            echo "| ADIOS (testing 4.0.0-rc1) | ${ADIOS_INFO} |"
-            echo "| BBG | ${BBG_INFO} |"
-            echo "| NoMount | ${NOMOUNT_INFO} |"
-            echo "| Droidspaces / NTSync | ${DROIDSPACES_INFO} / \`${{ inputs.use_ntsync }}\` |"
+            echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
+            echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` |"
+            echo "| BBG / NoMount | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_nomount }}\` |"
+            echo "| Droidspaces / NTSync | \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` |"
             echo "| Network / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo ""
             echo "### SHA256"
