@@ -3,35 +3,67 @@
 set -euo pipefail
 
 KSU_DIR="${1:-KernelSU}"
-MANIFEST_URL="https://cnb.cool/sukisu-nova/Release/-/git/raw/manager-ci/manifest.json"
+MANIFEST_URLS=(
+  "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/releases/tags/manager-ci"
+  "https://codeberg.org/api/v1/repos/ShirkNeko/SukiSU/releases/tags/manager-ci"
+)
 
 fail() {
-  echo "::error::$1" >&2
+  echo "::warning::$1" >&2
   exit 1
+}
+
+fetch_release_json() {
+  local url="$1" attempt body http_code
+  for attempt in 1 2; do
+    body=$(curl -sSL --max-time 30 -w $'\n%{http_code}' "$url" 2>/dev/null) || {
+      echo "  request failed for $url (attempt $attempt/2)" >&2
+      [ "$attempt" -lt 2 ] && sleep 3
+      continue
+    }
+    http_code="${body##*$'\n'}"
+    body="${body%$'\n'*}"
+    if [ "$http_code" = "200" ] && [ -n "$body" ]; then
+      printf '%s' "$body"
+      return 0
+    fi
+    echo "  $url returned HTTP $http_code" >&2
+    case "$http_code" in
+      401|403|404|410) return 1 ;;
+    esac
+    [ "$attempt" -lt 2 ] && sleep 3
+  done
+  return 1
 }
 
 [ -d "$KSU_DIR/.git" ] || fail "KernelSU checkout not found: $KSU_DIR"
 
-echo "Fetching SukiSU-Nova manager-ci manifest..."
-RELEASE=""
-for ATTEMPT in 1 2 3; do
-  RELEASE=$(curl -fsSL --retry 3 --max-time 60 "$MANIFEST_URL") && [ -n "$RELEASE" ] && break
-  echo "Manifest download failed, retrying ($ATTEMPT/3)..."
-  RELEASE=""
-  sleep 5
+echo "Fetching SukiSU-Nova manager-ci metadata..."
+TAG=""
+ASSETS=""
+SOURCE_URL=""
+for URL in "${MANIFEST_URLS[@]}"; do
+  echo "Checking $URL..."
+  RELEASE=$(fetch_release_json "$URL") || continue
+  CAND_TAG=$(printf '%s' "$RELEASE" | jq -r '.tag_name // empty' 2>/dev/null || true)
+  CAND_ASSETS=$(printf '%s' "$RELEASE" | jq -r '
+    [ .assets[]?
+      | select(.name | test("release\\.apk$"; "i"))
+      | select(.name | test("(?i)debug|spoofed") | not) ]
+    | sort_by(if (.name | test("(?i)universal")) then 0
+              elif (.name | test("(?i)arm64-v8a")) then 1 else 2 end)
+    | .[] | [.name, .browser_download_url] | @tsv
+  ' 2>/dev/null || true)
+  if [ -n "$CAND_ASSETS" ]; then
+    TAG="${CAND_TAG:-manager-ci}"
+    ASSETS="$CAND_ASSETS"
+    SOURCE_URL="$URL"
+    break
+  fi
+  echo "  no release APK assets found in $URL" >&2
 done
-[ -n "$RELEASE" ] || fail "Unable to download the SukiSU-Nova manager-ci manifest"
-
-TAG=$(printf '%s' "$RELEASE" | jq -r '.tag_name // empty')
-ASSETS=$(printf '%s' "$RELEASE" | jq -r '
-  [ .assets[]?
-    | select(.name | test("release\\.apk$"; "i"))
-    | select(.name | test("(?i)debug|spoofed") | not) ]
-  | sort_by(if (.name | test("(?i)universal")) then 0
-            elif (.name | test("(?i)arm64-v8a")) then 1 else 2 end)
-  | .[] | [.name, .browser_download_url] | @tsv
-')
-[ -n "$ASSETS" ] || fail "SukiSU-Nova $TAG does not contain a manager APK"
+[ -n "$ASSETS" ] || fail "Unable to fetch a SukiSU-Nova manager-ci APK from any source; continuing without manager APK"
+echo "Using manager-ci metadata from $SOURCE_URL"
 
 IFS=$'\t' read -r APK_NAME _ <<< "$(printf '%s\n' "$ASSETS" | head -n 1)"
 APK_NAME="${APK_NAME%$'\r'}"

@@ -105,8 +105,10 @@ jobs:
 
       - name: Fetch SukiSU-Nova HEAD manager
         id: manager
+        continue-on-error: true
         run: |
-          git clone https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git KernelSU
+          git clone https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git KernelSU \
+            || { rm -rf KernelSU; git clone https://codeberg.org/ShirkNeko/SukiSU.git KernelSU; }
           bash scripts/sukisu_manager.sh KernelSU
 
       - name: Fetch NoMount metamodule
@@ -433,8 +435,20 @@ jobs:
           }
 
           echo "Adding SukiSU-Nova ($BRANCH)..."
-          curl -LSs "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" \
-            | bash -s -- "$BRANCH"
+          KSU_SETUP_OK=false
+          for KSU_SETUP_URL in \
+            "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" \
+            "https://codeberg.org/ShirkNeko/SukiSU/raw/branch/main/kernel/setup.sh"; do
+            if SETUP_SCRIPT=$(curl -fsSL --retry 2 --max-time 30 "$KSU_SETUP_URL"); then
+              if printf '%s\n' "$SETUP_SCRIPT" | bash -s -- "$BRANCH"; then
+                KSU_SETUP_OK=true
+                break
+              fi
+              rm -rf KernelSU
+            fi
+            echo "::warning::SukiSU setup failed from $KSU_SETUP_URL; trying next mirror..."
+          done
+          [ "$KSU_SETUP_OK" = "true" ] || ksu_fail "Unable to set up SukiSU-Nova from any mirror"
 
           if [ -n "$KSU_COMMIT" ]; then
             git -C KernelSU fetch origin "$KSU_COMMIT" 2>/dev/null \
