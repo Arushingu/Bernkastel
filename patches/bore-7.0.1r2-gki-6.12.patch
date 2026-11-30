@@ -62,7 +62,7 @@ index 456fc6a..20a105d 100644
  #ifdef CONFIG_RV
 diff --git a/include/linux/sched/bore.h b/include/linux/sched/bore.h
 new file mode 100644
-index 0000000..e8fe703
+index 0000000000..c9f6f270a9
 --- /dev/null
 +++ b/include/linux/sched/bore.h
 @@ -0,0 +1,58 @@
@@ -79,7 +79,7 @@ index 0000000..e8fe703
 +#define SCHED_BORE_AUTHOR   "Masahito Suzuki"
 +#define SCHED_BORE_PROGNAME "BORE CPU Scheduler modification"
 +
-+#define SCHED_BORE_VERSION  "7.0.0"
++#define SCHED_BORE_VERSION  "7.0.1"
 +
 +extern u8   __read_mostly sched_bore;
 +DECLARE_STATIC_KEY_TRUE(sched_bore_key);
@@ -274,10 +274,10 @@ index 012d8c7..4335239 100644
  obj-$(CONFIG_SCHED_RT_INVARIANT_TEST) += test_ksched_football.o
 diff --git a/kernel/sched/bore.c b/kernel/sched/bore.c
 new file mode 100644
-index 0000000..9d75c47
+index 0000000000..075ecf0aef
 --- /dev/null
 +++ b/kernel/sched/bore.c
-@@ -0,0 +1,521 @@
+@@ -0,0 +1,528 @@
 +/*
 + *  Burst-Oriented Response Enhancer (BORE) CPU Scheduler
 + *  Copyright (C) 2021-2025 Masahito Suzuki <firelzrd@gmail.com>
@@ -458,11 +458,16 @@ index 0000000..9d75c47
 +	list_for_each_entry_rcu(t, &(p)->children, sibling)
 +#endif
 +
-+static inline u32 count_children_upto2(struct task_struct *p) {
-+	struct list_head *head = &p->children;
-+	struct list_head *first = READ_ONCE(head->next);
-+	struct list_head *second = READ_ONCE(first->next);
-+	return (first != head) + (second != head);
++static inline u32 count_children_upto2(struct task_struct *p)
++{
++	struct task_struct *child;
++	u32 count = 0;
++
++	list_for_each_entry_rcu(child, &p->children, sibling) {
++		if (++count >= 2)
++			break;
++	}
++	return count;
 +}
 +
 +static inline bool burst_cache_expired(struct bore_bc *bc, u64 now) {
@@ -602,6 +607,7 @@ index 0000000..9d75c47
 +		ctx->prev_penalty = inherited_penalty;
 +	ctx->curr_penalty  = 0;
 +	ctx->burst_time    = 0;
++	ctx->credit_sleep  = 0;
 +	ctx->stop_update   = false;
 +	ctx->futex_waiting = false;
 +	update_penalty(p);
@@ -631,6 +637,7 @@ index 0000000..9d75c47
 +	printk(KERN_INFO "%s %s by %s\n",
 +		SCHED_BORE_PROGNAME, SCHED_BORE_VERSION, SCHED_BORE_AUTHOR);
 +
++	bore_reciprocal_lut[0] = 0;
 +	for (int i = 1; i <= BURST_CACHE_SAMPLE_LIMIT; i++)
 +		bore_reciprocal_lut[i] = (u32)div64_u64(0xffffffffULL + i, i);
 +
@@ -1172,7 +1179,7 @@ index 4485115..63f5839 100644
  	/*
  	 * When joining the competition; the existing tasks will be,
  	 * on average, halfway through their slice, as such start tasks
-@@ -5488,10 +5574,24 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+@@ -5488,10 +5574,28 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
  	if (sched_feat(PLACE_DEADLINE_INITIAL) && (flags & ENQUEUE_INITIAL))
  		vslice /= 2;
  
@@ -1190,14 +1197,18 @@ index 4485115..63f5839 100644
 +	    entity_is_task(se) && (flags & ENQUEUE_WAKEUP)) {
 +		u64 credit = bore_credit_ns(task_of(se));
 +
-+		if (credit && se->deadline > credit)
-+			se->deadline -= credit;
++		if (credit) {
++			u64 vcredit = calc_delta_fair(credit, se);
++
++			if (se->deadline > vcredit)
++				se->deadline -= vcredit;
++		}
 +	}
 +#endif /* CONFIG_SCHED_BORE */
  	trace_android_rvh_place_entity(cfs_rq, se, flags, &vruntime);
  }
  
-@@ -5501,7 +5601,7 @@ static inline int cfs_rq_throttled(struct cfs_rq *cfs_rq);
+@@ -5501,7 +5605,7 @@ static inline int cfs_rq_throttled(struct cfs_rq *cfs_rq);
  static inline bool cfs_bandwidth_used(void);
  
  static void
@@ -1206,7 +1217,7 @@ index 4485115..63f5839 100644
  
  static void
  enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
-@@ -5665,6 +5765,10 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+@@ -5665,6 +5769,10 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
  		if (sched_feat(DELAY_DEQUEUE) && delay &&
  		    !entity_eligible(cfs_rq, se)) {
  			update_load_avg(cfs_rq, se, 0);
@@ -1217,7 +1228,7 @@ index 4485115..63f5839 100644
  			set_delayed(se);
  			return false;
  		}
-@@ -7091,7 +7195,7 @@ static int sched_idle_cpu(int cpu)
+@@ -7091,7 +7199,7 @@ static int sched_idle_cpu(int cpu)
  #endif
  
  static void
@@ -1226,7 +1237,7 @@ index 4485115..63f5839 100644
  {
  	struct cfs_rq *cfs_rq = cfs_rq_of(se);
  
-@@ -7104,13 +7208,22 @@ requeue_delayed_entity(struct sched_entity *se)
+@@ -7104,13 +7212,22 @@ requeue_delayed_entity(struct sched_entity *se)
  	SCHED_WARN_ON(!se->on_rq);
  
  	if (sched_feat(DELAY_ZERO)) {
@@ -1250,7 +1261,7 @@ index 4485115..63f5839 100644
  			if (se != cfs_rq->curr)
  				__enqueue_entity(cfs_rq, se);
  			cfs_rq->nr_running++;
-@@ -7148,7 +7261,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+@@ -7148,7 +7265,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
  		util_est_enqueue(&rq->cfs, p);
  
  	if (flags & ENQUEUE_DELAYED) {
@@ -1259,7 +1270,7 @@ index 4485115..63f5839 100644
  		return;
  	}
  
-@@ -7168,7 +7281,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+@@ -7168,7 +7285,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
  	for_each_sched_entity(se) {
  		if (se->on_rq) {
  			if (se->sched_delayed)
@@ -1268,7 +1279,7 @@ index 4485115..63f5839 100644
  			break;
  		}
  		cfs_rq = cfs_rq_of(se);
-@@ -7392,6 +7505,16 @@ static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+@@ -7392,6 +7509,16 @@ static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
  		util_est_dequeue(&rq->cfs, p);
  
  	util_est_update(&rq->cfs, p, flags & DEQUEUE_SLEEP);
@@ -1285,7 +1296,7 @@ index 4485115..63f5839 100644
  	if (dequeue_entities(rq, &p->se, flags) < 0)
  		return false;
  
-@@ -9075,6 +9198,11 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int
+@@ -9075,6 +9202,11 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int
  	if (do_preempt_short(cfs_rq, pse, se))
  		cancel_protect_slice(se);
  
@@ -1297,7 +1308,7 @@ index 4485115..63f5839 100644
  	/*
  	 * If @p has become the most eligible task, force preemption.
  	 */
-@@ -9260,16 +9388,25 @@ static void yield_task_fair(struct rq *rq)
+@@ -9260,16 +9392,25 @@ static void yield_task_fair(struct rq *rq)
  	/*
  	 * Are we the only task in the tree?
  	 */
@@ -1323,7 +1334,7 @@ index 4485115..63f5839 100644
  	/*
  	 * Tell update_rq_clock() that we've just updated,
  	 * so we don't do microscopic update in schedule()
-@@ -13552,6 +13689,9 @@ static void switched_to_fair(struct rq *rq, struct task_struct *p)
+@@ -13552,6 +13693,9 @@ static void switched_to_fair(struct rq *rq, struct task_struct *p)
  	SCHED_WARN_ON(p->se.sched_delayed);
  
  	attach_task_cfs_rq(p);

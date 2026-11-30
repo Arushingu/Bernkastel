@@ -7,8 +7,8 @@ matching workflow inputs. They are only applied to
 
 | Patch | Source | SHA256 |
 | --- | --- | --- |
-| `bore-7.0.0-gki-6.12.patch` | BORE 7.0.0 by Masahito S ([firelzrd/bore-scheduler](https://github.com/firelzrd/bore-scheduler)), GKI KMI-preserving port from [af-t/myc-gki](https://github.com/af-t/myc-gki) commit `7b530e7442b8b65f5d3b159f0b2a06fd5007c24c` | `1da3d4fac9e3990b4606147a26a70c7f938ad50d3693131c2562458e06708f54` |
-| `adios-3.2.0-6.12.patch` | ADIOS 3.2.0 by Masahito S ([firelzrd/adios](https://github.com/firelzrd/adios)), stable patch at commit `08bf078aac99075a0bef73c2b2497574a82e4c41` | `acc8365226537617b33064acc623775a3fb3b07e45a6da7820d9563964b1f9f4` |
+| `bore-7.0.1r2-gki-6.12.patch` | BORE 7.0.1r2 (testing) by Masahito S ([firelzrd/bore-scheduler](https://github.com/firelzrd/bore-scheduler), commit `8e1b3d4081e4667513bed5888534295f79d89add`), rebased onto the GKI 6.12.38 KMI-preserving patch | `71b50df778809c00dcfb519f8180c55232ad189ebf1c5add52348a2701305f31` |
+| `adios-4.0.0-rc1-6.12.patch` | ADIOS 4.0.0-rc1 (testing) by Masahito S ([firelzrd/adios](https://github.com/firelzrd/adios), commit `8e7feddde8a3bc5206f6592eaa16908be59bed68`) | `c72116060d45c17fcf187c312f6f65611821a72726835a7afe4daf30f0d6e134` |
 | `io-sched-defaults-6.12.patch` | Adapted from CachyOS commit `9797ab73854b6019085cd43706cf985ad7cd8b36` (`CACHY: Use BFQ for SQ devices and mq-deadline for MQ devices`) | `75180e6b62570cf9964b29be28d0efa9b36e7ac387fbb978cf11d70bf64bb3be` |
 | `lifo-accept-6.12.patch` | Arjan van de Ven's `do accept() in LIFO order for cache efficiency` patch from [clearlinux-pkgs/linux-current](https://github.com/clearlinux-pkgs/linux-current) | `214e27301bd9e9ab24ae4da5bebe405fa25ca5f77c764e0d1dce92571c53cd5e` |
 | `thp-shmem-advise-6.12.patch` | Local one-line default change plus tmpfs inheritance, based on the 6.12 `mm/shmem.c` policy | `8481b0b3c4e38e29dd0c25fe6e1a613021cbea6c176dbb58ebe1f912327a9306` |

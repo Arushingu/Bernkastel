@@ -46,12 +46,12 @@ on:
         type: boolean
         default: true
       use_bore:
-        description: "BORE 7.0.0 CPU scheduler (GKI KMI-preserving)"
+        description: "BORE 7.0.1r2 (testing) CPU scheduler (GKI KMI-preserving)"
         required: false
         type: boolean
         default: true
       use_adios:
-        description: "ADIOS 3.2.0 I/O scheduler + BFQ/mq-deadline defaults"
+        description: "ADIOS 4.0.0-rc1 (testing) I/O scheduler + BFQ/mq-deadline defaults"
         required: false
         type: boolean
         default: true
@@ -913,7 +913,7 @@ jobs:
             fi
           }
 
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/bore-7.0.0-gki-6.12.patch"
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/bore-7.0.1r2-gki-6.12.patch"
           [ -f "$PATCH_FILE" ] || bore_fail "BORE patch not found"
 
           if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
@@ -948,7 +948,7 @@ jobs:
           grep -q 'kfree(tsk->bore);' kernel/fork.c || bore_fail "BORE free hook missing"
           set_config CONFIG_SCHED_BORE y
           grep -q '^CONFIG_SCHED_BORE=y$' "$DEFCONFIG" || bore_fail "BORE config missing"
-          echo "BORE 7.0.0 applied (KMI-preserving)"
+          echo "BORE 7.0.1r2 applied (KMI-preserving)"
 
       - name: Apply ADIOS and I/O defaults
         if: inputs.use_adios
@@ -978,12 +978,12 @@ jobs:
             fi
           }
 
-          ADIOS_PATCH="$GITHUB_WORKSPACE/patches/adios-3.2.0-6.12.patch"
+          ADIOS_PATCH="$GITHUB_WORKSPACE/patches/adios-4.0.0-rc1-6.12.patch"
           IO_PATCH="$GITHUB_WORKSPACE/patches/io-sched-defaults-6.12.patch"
           [ -f "$ADIOS_PATCH" ] || adios_fail "ADIOS patch not found"
           [ -f "$IO_PATCH" ] || adios_fail "I/O defaults patch not found"
 
-          apply_optional "$ADIOS_PATCH" block/Kconfig.iosched '^config MQ_IOSCHED_ADIOS' "ADIOS 3.2.0"
+          apply_optional "$ADIOS_PATCH" block/Kconfig.iosched '^config MQ_IOSCHED_ADIOS' "ADIOS 4.0.0-rc1"
           [ -f block/adios.c ] || adios_fail "ADIOS source missing"
           apply_optional "$IO_PATCH" block/elevator.c 'elevator_find_get("bfq")' "BFQ/mq-deadline defaults"
 
@@ -996,7 +996,7 @@ jobs:
           for cfg in MQ_IOSCHED_ADIOS IOSCHED_BFQ MQ_IOSCHED_DEADLINE; do
             grep -q "^CONFIG_$cfg=y$" "$DEFCONFIG" || adios_fail "CONFIG_$cfg missing"
           done
-          echo "ADIOS 3.2.0 and I/O defaults applied"
+          echo "ADIOS 4.0.0-rc1 and I/O defaults applied"
 
       - name: Apply accept() LIFO patch
         if: inputs.use_lifo_accept
