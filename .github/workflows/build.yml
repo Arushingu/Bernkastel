@@ -1,7 +1,7 @@
 name: Build Bernkastel 6.12.38
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 on:
@@ -25,6 +25,11 @@ on:
           - "AnyKernel3 only"
           - "All artifacts"
         default: "AnyKernel3 only"
+      publish_release:
+        description: "Publish build outputs to GitHub Releases"
+        required: false
+        type: boolean
+        default: false
       enable_susfs:
         description: "SUSFS (SukiSU-Nova builtin branch)"
         required: false
@@ -93,6 +98,7 @@ jobs:
     outputs:
       ksuCommit: ${{ steps.manager.outputs.ksuCommit }}
       managerVer: ${{ steps.manager.outputs.managerVer }}
+      nomountTag: ${{ steps.nomount.outputs.name }}
 
     steps:
       - name: Checkout
@@ -210,6 +216,7 @@ jobs:
           echo "CVE fix       : ${{ inputs.cve_2026_43499_patch }}"
           echo "Kernel version: ${{ inputs.version }}"
           echo "Upload mode   : ${{ inputs.artifact_upload_mode }}"
+          echo "GitHub Release: ${{ inputs.publish_release }}"
           echo "========================================"
 
       - name: Free disk space
@@ -1458,3 +1465,84 @@ jobs:
           path: patch-rejects/
           if-no-files-found: ignore
           compression-level: 9
+
+      - name: Download manager APKs for release
+        if: inputs.publish_release && needs.get-manager.outputs.managerVer != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: Bernkastel-SukiSU-Nova-Manager-${{ needs.get-manager.outputs.managerVer }}
+          path: release-assets/manager
+
+      - name: Download NoMount module for release
+        if: inputs.publish_release && inputs.use_nomount && needs.get-manager.outputs.nomountTag != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: Bernkastel-NoMount-${{ needs.get-manager.outputs.nomountTag }}
+          path: release-assets/nomount
+
+      - name: Publish GitHub Release
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOMOUNT_TAG: ${{ needs.get-manager.outputs.nomountTag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          REL_DIR="$GITHUB_WORKSPACE/release-upload"
+          rm -rf "$REL_DIR" && mkdir -p "$REL_DIR"
+
+          AK3_ZIP="${AK3_NAME}-AnyKernel3.zip"
+          if [ ! -f "$GITHUB_WORKSPACE/$AK3_ZIP" ]; then
+            (cd "$GITHUB_WORKSPACE/AnyKernel3-package" && zip -r "$GITHUB_WORKSPACE/$AK3_ZIP" ./*)
+          fi
+          cp "$GITHUB_WORKSPACE/$AK3_ZIP" "$REL_DIR/"
+
+          for img in "$GITHUB_WORKSPACE"/Bernkastel-android16-6.12.38-2025-09-boot*.img; do
+            cp "$img" "$REL_DIR/"
+          done
+
+          for apk in "$GITHUB_WORKSPACE"/release-assets/manager/*.apk; do
+            cp "$apk" "$REL_DIR/"
+          done
+
+          if [ -f "$GITHUB_WORKSPACE/release-assets/nomount/module.prop" ]; then
+            NM_ZIP="Bernkastel-NoMount-${NOMOUNT_TAG:-latest}.zip"
+            (cd "$GITHUB_WORKSPACE/release-assets/nomount" && zip -r "$REL_DIR/$NM_ZIP" ./*)
+          fi
+
+          FILES=("$REL_DIR"/*)
+          [ "${#FILES[@]}" -gt 0 ] || { echo "::error::No release files staged"; exit 1; }
+
+          RELEASE_TAG="${AK3_NAME}-$(date -u '+%Y%m%d-%H%M')"
+          {
+            echo "## ${AK3_NAME}"
+            echo ""
+            echo "Personal build of Android 16 GKI 6.12.38 (\`android16-6.12-2025-09\`)."
+            echo ""
+            echo "> **Warning:** Flash at your own risk. Always back up your stock \`boot\` image first. The author is not responsible for bricked devices, bootloops, or any data/hardware loss."
+            echo ""
+            echo "### Build Info"
+            echo ""
+            echo "- **Kernel:** \`6.12.38\` (\`android16-6.12-2025-09\`, \`HZ=1000\`, \`--lto=none\`)"
+            echo "- **SukiSU-Nova:** HEAD (\`${KSU_LATEST_COMMIT_DATE:-unknown}\`)"
+            echo "- **SUSFS:** ${{ inputs.enable_susfs }} (\`${SUSFS_LATEST_COMMIT_DATE:-disabled}\`)"
+            echo "- **BORE (testing 7.0.1r2):** ${{ inputs.use_bore }}"
+            echo "- **ADIOS (testing 4.0.0-rc1):** ${{ inputs.use_adios }}"
+            echo "- **BBG:** ${{ inputs.use_bbg }} | **NoMount:** ${{ inputs.use_nomount }}"
+            echo "- **Droidspaces:** ${{ inputs.use_droidspaces }} | **NTSync:** ${{ inputs.use_ntsync }}"
+            echo "- **Network / Perf / LIFO / THP / CVE-2026-43499:** ${{ inputs.use_net_enhance }} / ${{ inputs.use_perf_tuning }} / ${{ inputs.use_lifo_accept }} / ${{ inputs.use_thp_advise }} / ${{ inputs.cve_2026_43499_patch }}"
+            echo ""
+            echo "### SHA256"
+            echo ""
+            echo '```text'
+            (cd "$REL_DIR" && sha256sum -- *)
+            echo '```'
+          } > "$GITHUB_WORKSPACE/release-notes.md"
+
+          gh release create "$RELEASE_TAG" "${FILES[@]}" \
+            --title "$AK3_NAME" \
+            --notes-file "$GITHUB_WORKSPACE/release-notes.md" \
+            --target "$GITHUB_SHA"
