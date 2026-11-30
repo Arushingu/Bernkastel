@@ -1070,6 +1070,10 @@ jobs:
 
           echo "CONFIG_KSU=y" >> "$DEFCONFIG"
 
+          if [ "${{ inputs.lto_mode }}" != "none" ]; then
+            echo "CONFIG_ANDROID_BINDER_IPC_RUST_DUMMY=m" >> "$DEFCONFIG"
+          fi
+
           if [ "${{ inputs.enable_susfs }}" != "true" ]; then
             if grep -qsE '^[[:space:]]*config[[:space:]]+KSU_SUSFS([[:space:]]|$)' KernelSU/kernel/Kconfig; then
               echo "# CONFIG_KSU_SUSFS is not set" >> "$DEFCONFIG"
@@ -1279,6 +1283,7 @@ jobs:
           require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
           if [ "${{ inputs.lto_mode }}" = "thin" ]; then
             require CONFIG_LTO_CLANG_THIN y
+            require CONFIG_ANDROID_BINDER_IPC_RUST_DUMMY m
           else
             require CONFIG_LTO_NONE y
           fi
