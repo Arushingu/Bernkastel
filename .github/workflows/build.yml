@@ -531,7 +531,9 @@ jobs:
         run: |
           KSU_VERSION="${{ needs.get-manager.outputs.managerVer }}"
           if [ -z "$KSU_VERSION" ] && [ -d KernelSU/.git ]; then
-            KSU_COUNT=$(git -C KernelSU rev-list --count HEAD 2>/dev/null || true)
+            KSU_COUNT=$(git -C KernelSU rev-list --count origin/main 2>/dev/null \
+              || git -C KernelSU rev-list --count main 2>/dev/null \
+              || git -C KernelSU rev-list --count HEAD 2>/dev/null || true)
             [ -n "$KSU_COUNT" ] && KSU_VERSION=$((30000 + KSU_COUNT + 996))
           fi
           AK3_NAME="Bernkastel-SukiSU-${KSU_VERSION:-unknown}-6.12.38"
