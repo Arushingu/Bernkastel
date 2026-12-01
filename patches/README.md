@@ -13,7 +13,6 @@ matching workflow inputs. They are only applied to
 | `lifo-accept-6.12.patch` | Arjan van de Ven's `do accept() in LIFO order for cache efficiency` patch from [clearlinux-pkgs/linux-current](https://github.com/clearlinux-pkgs/linux-current) | `214e27301bd9e9ab24ae4da5bebe405fa25ca5f77c764e0d1dce92571c53cd5e` |
 | `thp-shmem-advise-6.12.patch` | Local one-line default change plus tmpfs inheritance, based on the 6.12 `mm/shmem.c` policy | `ad5d876edd34d598e9159e340e0fb40cd2091881b7e6fe3da7a5e1b25deedbb8` |
 | `low-latency-tweaks-6.12.patch` | KMI-safe low-latency hunks from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) `6.12/0003-cachy.patch` (commit `026ccdcaf2af0f047da915693438a7a95ccda4ee`): ZRAM `page_cluster=0`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, async RCU `evdev` client reclaim, and `dm-crypt` workqueue bypass | `2f0cdd8cb560a405eb652787b4fb8cc16d3367e6aac48e607e4cddef034b5a23` |
-| `cc-optimize-o3-6.12.patch` | `-O3` / `-Copt-level=3` Kconfig and Makefile option adapted from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) `6.12/0003-cachy.patch` (commit `026ccdcaf2af0f047da915693438a7a95ccda4ee`), without GCC-only flags | `b95ac6a22443242e01fdbb3899f8cadd5e8a62139fa5e9551e8f96e69f3e8244` |
 | `zstd-1.5.6-6.12.patch` | Kernel `lib/zstd` 1.5.6 update from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) `6.12/0007-zstd.patch` (commit `026ccdcaf2af0f047da915693438a7a95ccda4ee`) | `d1659eb3e4370a9eef0f79ced5761163d625f4946d47f4294a3be67823416793` |
 
 ## Notes

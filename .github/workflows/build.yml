@@ -85,11 +85,6 @@ on:
         required: false
         type: boolean
         default: true
-      use_o3:
-        description: "Compile kernel with -O3 / -Copt-level=3 optimization"
-        required: false
-        type: boolean
-        default: true
       disable_init_on_alloc:
         description: "Disable CONFIG_INIT_ON_ALLOC_DEFAULT_ON (lower alloc latency, reduces memory hardening)"
         required: false
@@ -252,7 +247,6 @@ jobs:
           echo "THP ADVISE    : ${{ inputs.use_thp_advise }}"
           echo "Low-latency   : ${{ inputs.use_low_latency_tweaks }}"
           echo "zstd 1.5.6    : ${{ inputs.use_zstd_update }}"
-          echo "Compiler -O3  : ${{ inputs.use_o3 }}"
           echo "No init_alloc : ${{ inputs.disable_init_on_alloc }}"
           echo "Droidspaces   : ${{ inputs.use_droidspaces }}"
           echo "NTSync        : ${{ inputs.use_ntsync }}"
@@ -1176,32 +1170,6 @@ jobs:
             || zstd_fail "lib/zstd 1.5.6 version check failed"
           echo "lib/zstd updated to 1.5.6"
 
-      - name: Enable -O3 compiler optimization
-        if: inputs.use_o3
-        working-directory: ${{ env.KERNEL_ROOT }}/common
-        run: |
-          set -euo pipefail
-          o3_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/cc-optimize-o3-6.12.patch"
-          [ -f "$PATCH_FILE" ] || o3_fail "-O3 patch not found"
-
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q '^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$' init/Kconfig 2>/dev/null; then
-            echo "-O3 patch already applied"
-          else
-            o3_fail "-O3 patch failed"
-          fi
-
-          grep -q '^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$' init/Kconfig || o3_fail "-O3 Kconfig missing"
-          grep -q '^else ifdef CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3$' Makefile || o3_fail "-O3 Makefile wiring missing"
-          sed -i '/^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y$/d' "$DEFCONFIG"
-          grep -q '^# CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE is not set$' "$DEFCONFIG" \
-            || echo '# CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE is not set' >> "$DEFCONFIG"
-          grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y$' "$DEFCONFIG" \
-            || echo 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y' >> "$DEFCONFIG"
-          echo "Compiler -O3 enabled"
-
       - name: Disable init_on_alloc default
         if: inputs.disable_init_on_alloc
         working-directory: ${{ env.KERNEL_ROOT }}/common
@@ -1438,11 +1406,7 @@ jobs:
           require CONFIG_HZ 1000
           require CONFIG_HZ_1000 y
           require CONFIG_NO_HZ_IDLE y
-          if [ "${{ inputs.use_o3 }}" = "true" ]; then
-            require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3 y
-          else
-            require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
-          fi
+          require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
           if [ "${{ inputs.disable_init_on_alloc }}" = "true" ]; then
             require CONFIG_INIT_ON_ALLOC_DEFAULT_ON n
           fi
@@ -1761,7 +1725,7 @@ jobs:
             echo "| SUSFS | ${SUSFS_INFO} |"
             echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
             echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) |"
-            echo "| Low-latency / zstd 1.5.6 / -O3 / no init_on_alloc | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` / \`${{ inputs.use_o3 }}\` / \`${{ inputs.disable_init_on_alloc }}\` |"
+            echo "| Low-latency / zstd 1.5.6 / no init_on_alloc | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` / \`${{ inputs.disable_init_on_alloc }}\` |"
             echo "| BBG / NoMount | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_nomount }}\` |"
             echo "| Droidspaces / NTSync | \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` |"
             echo "| Network / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
