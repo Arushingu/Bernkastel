@@ -119,6 +119,7 @@ jobs:
       ksuCommit: ${{ steps.manager.outputs.ksuCommit }}
       managerVer: ${{ steps.manager.outputs.managerVer }}
       nomountTag: ${{ steps.nomount.outputs.name }}
+      nomountCommit: ${{ steps.nomount.outputs.commit }}
 
     steps:
       - name: Checkout
@@ -154,40 +155,15 @@ jobs:
           [ -n "$KSU_CLONED_URL" ] && echo "repoUrl=$KSU_CLONED_URL" >> "$GITHUB_OUTPUT"
           bash scripts/sukisu_manager.sh KernelSU
 
-      - name: Fetch NoMount metamodule
+      - name: Setup Zig (for NoMount dev module)
+        if: inputs.use_nomount
+        uses: mlugg/setup-zig@v2
+
+      - name: Build NoMount dev metamodule
         id: nomount
         if: inputs.use_nomount
         continue-on-error: true
-        run: |
-          RELEASE_API="https://api.github.com/repos/maxsteeel/nomount/releases/latest"
-          RELEASE_JSON=""
-          for ATTEMPT in 1 2 3; do
-            RELEASE_JSON=$(curl -s --fail --max-time 30 \
-              -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" "$RELEASE_API") \
-              && [ -n "$RELEASE_JSON" ] && break
-            echo "NoMount release lookup failed, retrying ($ATTEMPT/3)..."
-            RELEASE_JSON=""
-            sleep 5
-          done
-          [ -n "$RELEASE_JSON" ] || { echo "::error::Unable to query the NoMount release"; exit 1; }
-
-          TAG_NAME=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name')
-          ASSET_URL=$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' | head -n 1)
-          [ -n "$ASSET_URL" ] && [ "$ASSET_URL" != "null" ] || {
-            echo "::error::No NoMount module zip found in release $TAG_NAME"
-            exit 1
-          }
-          ASSET_NAME=$(basename "$ASSET_URL")
-
-          echo "Downloading NoMount module: $ASSET_NAME ($TAG_NAME)"
-          curl -sL --fail --retry 3 --max-time 180 -o "$ASSET_NAME" "$ASSET_URL"
-          unzip -t "$ASSET_NAME" >/dev/null
-          rm -rf nomount-module && mkdir -p nomount-module
-          unzip -oq "$ASSET_NAME" -d nomount-module
-          rm -f "$ASSET_NAME"
-          [ -f nomount-module/module.prop ] || { echo "::error::NoMount module is missing module.prop"; exit 1; }
-          echo "name=${TAG_NAME//\//-}" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+        run: bash scripts/build_nomount_dev.sh nomount-module
 
       - name: Summarize companion packages
         if: always()
@@ -213,16 +189,22 @@ jobs:
 
           NOMOUNT_ENABLED="${{ inputs.use_nomount }}"
           NOMOUNT_OUTCOME="${{ steps.nomount.outcome }}"
-          NOMOUNT_TAG="${{ steps.nomount.outputs.tag }}"
+          NOMOUNT_NAME="${{ steps.nomount.outputs.name }}"
+          NOMOUNT_COMMIT="${{ steps.nomount.outputs.commit }}"
           if [ "$NOMOUNT_ENABLED" != "true" ]; then
             NOMOUNT_STATUS="\`disabled\`"
             NOMOUNT_DETAILS="-"
-          elif [ "$NOMOUNT_OUTCOME" = "success" ] && [ -n "$NOMOUNT_TAG" ]; then
+          elif [ "$NOMOUNT_OUTCOME" = "success" ] && [ -n "$NOMOUNT_NAME" ]; then
             NOMOUNT_STATUS="\`ok\`"
-            NOMOUNT_DETAILS="[\`${NOMOUNT_TAG}\`](https://github.com/maxsteeel/nomount/releases/tag/${NOMOUNT_TAG})"
+            if [ -n "$NOMOUNT_COMMIT" ]; then
+              NOMOUNT_SHORT="${NOMOUNT_COMMIT:0:12}"
+              NOMOUNT_DETAILS="\`${NOMOUNT_NAME}\` (\`dev\`, [\`${NOMOUNT_SHORT}\`](https://github.com/maxsteeel/nomount/commit/${NOMOUNT_COMMIT}))"
+            else
+              NOMOUNT_DETAILS="\`${NOMOUNT_NAME}\` (\`dev\`)"
+            fi
           else
             NOMOUNT_STATUS="\`failed\`"
-            NOMOUNT_DETAILS="unavailable (download failed)"
+            NOMOUNT_DETAILS="unavailable (build failed)"
           fi
 
           {
@@ -655,9 +637,12 @@ jobs:
       - name: Integrate NoMount
         if: inputs.use_nomount
         working-directory: ${{ env.KERNEL_ROOT }}/common
+        env:
+          NOMOUNT_TARGET_COMMIT: ${{ needs.get-manager.outputs.nomountCommit }}
         run: |
           set -euo pipefail
           NOMOUNT_SETUP_URL="https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh"
+          NOMOUNT_REF="${NOMOUNT_TARGET_COMMIT:-dev}"
 
           nomount_cleanup() {
             curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors "$NOMOUNT_SETUP_URL" \
@@ -669,9 +654,9 @@ jobs:
             exit 1
           }
 
-          echo "Running NoMount integration script..."
+          echo "Running NoMount integration script ($NOMOUNT_REF)..."
           curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "$NOMOUNT_SETUP_URL" \
-            | bash -s -- dev || nomount_fail "NoMount integration failed"
+            | bash -s -- "$NOMOUNT_REF" || nomount_fail "NoMount integration failed"
           [ -L "fs/nomount" ] || nomount_fail "NoMount symlink missing"
           grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig || nomount_fail "NoMount Kconfig not registered"
 
