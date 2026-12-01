@@ -150,6 +150,8 @@ jobs:
             done
           done
           [ "$CLONED" = "true" ] || { echo "::warning::Unable to clone SukiSU-Nova from any mirror"; exit 1; }
+          KSU_CLONED_URL=$(git -C KernelSU remote get-url origin 2>/dev/null | sed 's|/*$||; s|\.git$||' || true)
+          [ -n "$KSU_CLONED_URL" ] && echo "repoUrl=$KSU_CLONED_URL" >> "$GITHUB_OUTPUT"
           bash scripts/sukisu_manager.sh KernelSU
 
       - name: Fetch NoMount metamodule
@@ -185,21 +187,51 @@ jobs:
           rm -f "$ASSET_NAME"
           [ -f nomount-module/module.prop ] || { echo "::error::NoMount module is missing module.prop"; exit 1; }
           echo "name=${TAG_NAME//\//-}" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
 
-      - name: Manager summary
+      - name: Summarize companion packages
         if: always()
         run: |
+          MANAGER_OUTCOME="${{ steps.manager.outcome }}"
           MANAGER_VER="${{ steps.manager.outputs.managerVer }}"
-          [ -n "$MANAGER_VER" ] || MANAGER_VER="unavailable"
+          MANAGER_COMMIT="${{ steps.manager.outputs.ksuCommit }}"
+          MANAGER_REPO="${{ steps.manager.outputs.repoUrl }}"
+          [ -n "$MANAGER_REPO" ] || MANAGER_REPO="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU"
+
+          if [ "$MANAGER_OUTCOME" = "success" ] && [ -n "$MANAGER_VER" ]; then
+            MANAGER_STATUS="\`ok\`"
+            if [ -n "$MANAGER_COMMIT" ]; then
+              MANAGER_SHORT="${MANAGER_COMMIT:0:12}"
+              MANAGER_DETAILS="\`${MANAGER_VER}\` (\`manager-ci\`, [\`${MANAGER_SHORT}\`](${MANAGER_REPO}/commit/${MANAGER_COMMIT}))"
+            else
+              MANAGER_DETAILS="\`${MANAGER_VER}\` (\`manager-ci\`)"
+            fi
+          else
+            MANAGER_STATUS="\`failed\`"
+            MANAGER_DETAILS="unavailable (download failed)"
+          fi
+
+          NOMOUNT_ENABLED="${{ inputs.use_nomount }}"
+          NOMOUNT_OUTCOME="${{ steps.nomount.outcome }}"
+          NOMOUNT_TAG="${{ steps.nomount.outputs.tag }}"
+          if [ "$NOMOUNT_ENABLED" != "true" ]; then
+            NOMOUNT_STATUS="\`disabled\`"
+            NOMOUNT_DETAILS="-"
+          elif [ "$NOMOUNT_OUTCOME" = "success" ] && [ -n "$NOMOUNT_TAG" ]; then
+            NOMOUNT_STATUS="\`ok\`"
+            NOMOUNT_DETAILS="[\`${NOMOUNT_TAG}\`](https://github.com/maxsteeel/nomount/releases/tag/${NOMOUNT_TAG})"
+          else
+            NOMOUNT_STATUS="\`failed\`"
+            NOMOUNT_DETAILS="unavailable (download failed)"
+          fi
+
           {
-            echo "## SukiSU-Nova manager"
+            echo "## Companion packages"
             echo ""
-            echo "| Item | Value |"
-            echo "|:---|:---|"
-            echo "| Channel | HEAD (manager-ci) |"
-            echo "| Manager version | \`$MANAGER_VER\` |"
-            echo "| Kernel commit | \`${{ steps.manager.outputs.ksuCommit }}\` |"
-            echo "| NoMount module | ${{ inputs.use_nomount && 'enabled' || 'disabled' }} |"
+            echo "| Package | Status | Version / Source |"
+            echo "| :--- | :--- | :--- |"
+            echo "| SukiSU-Nova Manager | ${MANAGER_STATUS} | ${MANAGER_DETAILS} |"
+            echo "| NoMount module | ${NOMOUNT_STATUS} | ${NOMOUNT_DETAILS} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload manager APK
