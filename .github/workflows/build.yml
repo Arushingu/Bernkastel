@@ -676,6 +676,14 @@ jobs:
           grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig || nomount_fail "NoMount Kconfig not registered"
 
           grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG" || echo "CONFIG_NOMOUNT=y" >> "$DEFCONFIG"
+          if [ -d NoMount/.git ]; then
+            NOMOUNT_COMMIT_FULL=$(git -C NoMount rev-parse HEAD 2>/dev/null || true)
+            NOMOUNT_COMMIT=$(git -C NoMount rev-parse --short=12 HEAD 2>/dev/null || true)
+            {
+              echo "NOMOUNT_COMMIT=$NOMOUNT_COMMIT"
+              echo "NOMOUNT_COMMIT_FULL=$NOMOUNT_COMMIT_FULL"
+            } >> "$GITHUB_ENV"
+          fi
           echo "NoMount integrated"
 
       - name: Integrate Droidspaces
@@ -1741,6 +1749,15 @@ jobs:
           else
             SUSFS_INFO="\`false\` (disabled)"
           fi
+          if [ "${{ inputs.use_nomount }}" = "true" ]; then
+            if [ -n "${NOMOUNT_COMMIT_FULL:-}" ] && [ -n "${NOMOUNT_COMMIT:-}" ]; then
+              NOMOUNT_INFO="\`true\` (\`dev\`, [\`${NOMOUNT_COMMIT}\`](https://github.com/maxsteeel/nomount/commit/${NOMOUNT_COMMIT_FULL}))"
+            else
+              NOMOUNT_INFO="\`true\` (\`dev\`, \`unknown\`)"
+            fi
+          else
+            NOMOUNT_INFO="\`false\` (disabled)"
+          fi
           {
             echo "## ${AK3_NAME}"
             echo ""
@@ -1755,11 +1772,11 @@ jobs:
             echo "| Kernel | \`6.12.38\` (\`android16-6.12-2025-09\`, ${KERNEL_COMMIT_LINK}) |"
             echo "| SukiSU-Nova | \`${BRANCH:-builtin}\` (${KSU_COMMIT_LINK}) |"
             echo "| SUSFS | ${SUSFS_INFO} |"
+            echo "| NoMount | ${NOMOUNT_INFO} |"
             echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
             echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) |"
             echo "| Low-latency / zstd 1.5.6 / no init_on_alloc | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` / \`${{ inputs.disable_init_on_alloc }}\` |"
-            echo "| BBG / NoMount | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_nomount }}\` |"
-            echo "| Droidspaces / NTSync | \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` |"
+            echo "| BBG / Droidspaces / NTSync | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` |"
             echo "| Network / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo ""
             echo "### SHA256"
