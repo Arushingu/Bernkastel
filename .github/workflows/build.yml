@@ -155,9 +155,50 @@ jobs:
           [ -n "$KSU_CLONED_URL" ] && echo "repoUrl=$KSU_CLONED_URL" >> "$GITHUB_OUTPUT"
           bash scripts/sukisu_manager.sh KernelSU
 
-      - name: Setup Zig (for NoMount dev module)
+      - name: Resolve Zig release
+        id: zig
         if: inputs.use_nomount
-        uses: mlugg/setup-zig@v2
+        run: |
+          set -euo pipefail
+          ZIG_META=$(curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --max-time 30 \
+            "https://ziglang.org/download/index.json")
+          ZIG_VER=$(printf '%s' "$ZIG_META" | jq -r 'keys | map(select(. != "master")) | sort_by(split(".") | map(tonumber)) | last')
+          ZIG_URL=$(printf '%s' "$ZIG_META" | jq -r --arg v "$ZIG_VER" '.[$v]["x86_64-linux"].tarball')
+          ZIG_SHA=$(printf '%s' "$ZIG_META" | jq -r --arg v "$ZIG_VER" '.[$v]["x86_64-linux"].shasum')
+          [ -n "$ZIG_VER" ] && [ -n "$ZIG_URL" ] && [ "$ZIG_URL" != "null" ] && [ -n "$ZIG_SHA" ] \
+            || { echo "::error::Unable to resolve Zig release metadata"; exit 1; }
+          echo "Resolved Zig $ZIG_VER"
+          {
+            echo "version=$ZIG_VER"
+            echo "url=$ZIG_URL"
+            echo "sha256=$ZIG_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Cache Zig toolchain
+        if: inputs.use_nomount
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/zig-toolchain
+          key: zig-${{ runner.os }}-${{ steps.zig.outputs.version }}
+
+      - name: Install Zig toolchain
+        if: inputs.use_nomount
+        env:
+          ZIG_URL: ${{ steps.zig.outputs.url }}
+          ZIG_SHA: ${{ steps.zig.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          ZIG_DIR="$HOME/.cache/zig-toolchain"
+          if [ ! -x "$ZIG_DIR/zig" ]; then
+            TMP_TAR="$(mktemp)"
+            trap 'rm -f "$TMP_TAR"' EXIT
+            curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --max-time 180 -o "$TMP_TAR" "$ZIG_URL"
+            printf '%s  %s\n' "$ZIG_SHA" "$TMP_TAR" | sha256sum -c -
+            rm -rf "$ZIG_DIR" && mkdir -p "$ZIG_DIR"
+            tar -xJf "$TMP_TAR" --strip-components=1 -C "$ZIG_DIR"
+          fi
+          echo "$ZIG_DIR" >> "$GITHUB_PATH"
+          "$ZIG_DIR/zig" version
 
       - name: Build NoMount dev metamodule
         id: nomount
