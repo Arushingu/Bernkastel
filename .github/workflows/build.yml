@@ -238,7 +238,7 @@ jobs:
         if: steps.manager.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: Bernkastel-SukiSU-Nova-Manager-${{ steps.manager.outputs.managerVer }}
+          name: SukiSU-Nova-Manager-${{ steps.manager.outputs.managerVer }}
           path: manager-artifacts/*.apk
           if-no-files-found: error
 
@@ -246,7 +246,7 @@ jobs:
         if: inputs.use_nomount && steps.nomount.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: Bernkastel-NoMount-${{ steps.nomount.outputs.name }}
+          name: NoMount-${{ steps.nomount.outputs.name }}
           path: nomount-module/
           if-no-files-found: warn
 
@@ -1681,7 +1681,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v7
         with:
-          name: Bernkastel-SukiSU-Nova-Manager-${{ needs.get-manager.outputs.managerVer }}
+          name: SukiSU-Nova-Manager-${{ needs.get-manager.outputs.managerVer }}
           path: release-assets/manager
 
       - name: Download NoMount module for release
@@ -1689,7 +1689,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v7
         with:
-          name: Bernkastel-NoMount-${{ needs.get-manager.outputs.nomountTag }}
+          name: NoMount-${{ needs.get-manager.outputs.nomountTag }}
           path: release-assets/nomount
 
       - name: Publish GitHub Release
@@ -1719,7 +1719,7 @@ jobs:
           done
 
           if [ -f "$GITHUB_WORKSPACE/release-assets/nomount/module.prop" ]; then
-            NM_ZIP="Bernkastel-NoMount-${NOMOUNT_TAG:-latest}.zip"
+            NM_ZIP="NoMount-${NOMOUNT_TAG:-latest}.zip"
             (cd "$GITHUB_WORKSPACE/release-assets/nomount" && zip -r "$REL_DIR/$NM_ZIP" ./*)
           fi
 
