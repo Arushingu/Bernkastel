@@ -41,12 +41,12 @@ on:
         type: boolean
         default: true
       use_net_enhance:
-        description: "Network enhancement (IPSet, qdiscs, IPv6 NAT, WireGuard, CIFS)"
+        description: "Network enhancement (BBR + fq default qdisc, IPSet, qdiscs, IPv6 NAT, WireGuard, CIFS)"
         required: false
         type: boolean
         default: true
       use_perf_tuning:
-        description: "Conservative performance tuning (BFQ/Kyber/deadline, schedutil)"
+        description: "Performance tuning (BFQ/Kyber/deadline, schedutil, ZRAM LZ4 default)"
         required: false
         type: boolean
         default: true
@@ -56,7 +56,12 @@ on:
         type: boolean
         default: true
       use_adios:
-        description: "ADIOS 4.0.0-rc1 (testing) I/O scheduler + BFQ/mq-deadline defaults"
+        description: "ADIOS 4.0.0-rc1 (testing) I/O scheduler + BFQ/mq-deadline fallback"
+        required: false
+        type: boolean
+        default: true
+      use_adios_default:
+        description: "Use ADIOS as the default MQ I/O scheduler (requires ADIOS)"
         required: false
         type: boolean
         default: true
@@ -67,6 +72,26 @@ on:
         default: true
       use_thp_advise:
         description: "shmem/tmpfs THP ADVISE default"
+        required: false
+        type: boolean
+        default: true
+      use_low_latency_tweaks:
+        description: "KMI-safe CachyOS low-latency tweaks (ZRAM page_cluster=0, compaction, evdev RCU, dm-crypt)"
+        required: false
+        type: boolean
+        default: true
+      use_zstd_update:
+        description: "Update kernel lib/zstd to 1.5.6 (KMI-preserving)"
+        required: false
+        type: boolean
+        default: true
+      use_o3:
+        description: "Compile kernel with -O3 / -Copt-level=3 optimization"
+        required: false
+        type: boolean
+        default: true
+      disable_init_on_alloc:
+        description: "Disable CONFIG_INIT_ON_ALLOC_DEFAULT_ON (lower alloc latency, reduces memory hardening)"
         required: false
         type: boolean
         default: true
@@ -222,9 +247,13 @@ jobs:
           echo "Network       : ${{ inputs.use_net_enhance }}"
           echo "Perf tuning   : ${{ inputs.use_perf_tuning }}"
           echo "BORE          : ${{ inputs.use_bore }}"
-          echo "ADIOS         : ${{ inputs.use_adios }}"
+          echo "ADIOS         : ${{ inputs.use_adios }} (default: ${{ inputs.use_adios_default }})"
           echo "LIFO accept   : ${{ inputs.use_lifo_accept }}"
           echo "THP ADVISE    : ${{ inputs.use_thp_advise }}"
+          echo "Low-latency   : ${{ inputs.use_low_latency_tweaks }}"
+          echo "zstd 1.5.6    : ${{ inputs.use_zstd_update }}"
+          echo "Compiler -O3  : ${{ inputs.use_o3 }}"
+          echo "No init_alloc : ${{ inputs.disable_init_on_alloc }}"
           echo "Droidspaces   : ${{ inputs.use_droidspaces }}"
           echo "NTSync        : ${{ inputs.use_ntsync }}"
           echo "NoMount       : ${{ inputs.use_nomount }}"
@@ -854,10 +883,15 @@ jobs:
           set_config CONFIG_DEFAULT_TCP_CONG '"bbr"'
 
           for cfg in NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_CAKE \
-            NET_SCH_PIE NET_SCH_FQ_PIE NET_ACT_CONNMARK \
+            NET_SCH_PIE NET_SCH_FQ_PIE NET_SCH_DEFAULT DEFAULT_FQ \
+            NET_ACT_CONNMARK \
             IP_NF_TARGET_TTL IP6_NF_TARGET_HL IP6_NF_MATCH_HL WIREGUARD; do
             set_config "CONFIG_$cfg" y
           done
+          sed -i '/^CONFIG_DEFAULT_PFIFO_FAST=y$/d' "$DEFCONFIG"
+          grep -q '^# CONFIG_DEFAULT_PFIFO_FAST is not set$' "$DEFCONFIG" \
+            || echo '# CONFIG_DEFAULT_PFIFO_FAST is not set' >> "$DEFCONFIG"
+          set_config CONFIG_DEFAULT_NET_SCH '"fq"'
 
           for cfg in CIFS NETWORK_FILESYSTEMS KEYS CIFS_XATTR CIFS_POSIX; do
             set_config "CONFIG_$cfg" y
@@ -877,6 +911,9 @@ jobs:
           grep -q '^CONFIG_IP_SET=y$' "$DEFCONFIG" || net_fail "IPSet config missing"
           grep -q '^CONFIG_IP_SET_MAX=65534$' "$DEFCONFIG" || net_fail "IPSet limit missing"
           grep -q '^CONFIG_NET_SCH_FQ=y$' "$DEFCONFIG" || net_fail "FQ qdisc config missing"
+          grep -q '^CONFIG_NET_SCH_DEFAULT=y$' "$DEFCONFIG" || net_fail "NET_SCH_DEFAULT config missing"
+          grep -q '^CONFIG_DEFAULT_FQ=y$' "$DEFCONFIG" || net_fail "DEFAULT_FQ config missing"
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq"$' "$DEFCONFIG" || net_fail "fq default qdisc missing"
           grep -q '^CONFIG_NET_SCH_PIE=y$' "$DEFCONFIG" || net_fail "PIE qdisc config missing"
           grep -q '^CONFIG_NET_SCH_FQ_PIE=y$' "$DEFCONFIG" || net_fail "FQ-PIE qdisc config missing"
           grep -q '^CONFIG_NETFILTER_XT_TARGET_HL=y$' "$DEFCONFIG" || net_fail "HL target config missing"
@@ -926,6 +963,12 @@ jobs:
           if config_defined TCP_CONG_BBR; then
             set_config CONFIG_TCP_CONG_BBR y
           fi
+          if config_defined ZRAM_DEF_COMP_LZ4; then
+            set_config CONFIG_ZRAM_DEF_COMP_LZ4 y
+            sed -i '/^CONFIG_ZRAM_DEF_COMP_LZORLE=y$/d' "$DEFCONFIG"
+            grep -q '^# CONFIG_ZRAM_DEF_COMP_LZORLE is not set$' "$DEFCONFIG" \
+              || echo '# CONFIG_ZRAM_DEF_COMP_LZORLE is not set' >> "$DEFCONFIG"
+          fi
 
           grep -q '^CONFIG_MQ_IOSCHED_DEADLINE=y$' "$DEFCONFIG" || perf_fail "mq-deadline missing"
           grep -q '^CONFIG_MQ_IOSCHED_KYBER=y$' "$DEFCONFIG" || perf_fail "Kyber missing"
@@ -934,6 +977,9 @@ jobs:
           fi
           if config_defined CPU_FREQ_GOV_SCHEDUTIL; then
             grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' "$DEFCONFIG" || perf_fail "schedutil missing"
+          fi
+          if config_defined ZRAM_DEF_COMP_LZ4; then
+            grep -q '^CONFIG_ZRAM_DEF_COMP_LZ4=y$' "$DEFCONFIG" || perf_fail "ZRAM LZ4 default missing"
           fi
           echo "Performance tuning complete"
 
@@ -1031,13 +1077,16 @@ jobs:
           for cfg in MQ_IOSCHED_ADIOS IOSCHED_BFQ MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER; do
             set_config "CONFIG_$cfg" y
           done
-          if grep -q '^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$' "$DEFCONFIG"; then
+          if [ "${{ inputs.use_adios_default }}" = "true" ]; then
+            set_config CONFIG_MQ_IOSCHED_DEFAULT_ADIOS y
+            grep -q '^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$' "$DEFCONFIG" || adios_fail "CONFIG_MQ_IOSCHED_DEFAULT_ADIOS missing"
+          elif grep -q '^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$' "$DEFCONFIG"; then
             sed -i 's|^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$|# CONFIG_MQ_IOSCHED_DEFAULT_ADIOS is not set|' "$DEFCONFIG"
           fi
           for cfg in MQ_IOSCHED_ADIOS IOSCHED_BFQ MQ_IOSCHED_DEADLINE; do
             grep -q "^CONFIG_$cfg=y$" "$DEFCONFIG" || adios_fail "CONFIG_$cfg missing"
           done
-          echo "ADIOS 4.0.0-rc1 and I/O defaults applied"
+          echo "ADIOS 4.0.0-rc1 and I/O defaults applied (default ADIOS: ${{ inputs.use_adios_default }})"
 
       - name: Apply accept() LIFO patch
         if: inputs.use_lifo_accept
@@ -1083,6 +1132,89 @@ jobs:
           grep -q 'ctx->huge = shmem_huge' mm/shmem.c \
             || thp_fail "tmpfs mount does not inherit shmem_huge"
           echo "shmem/tmpfs THP ADVISE enabled"
+
+      - name: Apply low-latency tweaks
+        if: inputs.use_low_latency_tweaks
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          ll_fail() { echo "::error::$1"; exit 1; }
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/low-latency-tweaks-6.12.patch"
+          [ -f "$PATCH_FILE" ] || ll_fail "Low-latency tweaks patch not found"
+
+          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
+          elif grep -q 'evdev_reclaim_client' drivers/input/evdev.c 2>/dev/null; then
+            echo "Low-latency tweaks already applied"
+          else
+            ll_fail "Low-latency tweaks patch failed"
+          fi
+
+          grep -q 'page_cluster = 0;' mm/swap.c || ll_fail "page_cluster=0 missing"
+          grep -q 'evdev_reclaim_client' drivers/input/evdev.c || ll_fail "evdev RCU reclaim missing"
+          grep -q 'DM_CRYPT_NO_READ_WORKQUEUE' drivers/md/dm-crypt.c || ll_fail "dm-crypt workqueue bypass missing"
+          echo "KMI-safe low-latency tweaks applied"
+
+      - name: Update lib/zstd to 1.5.6
+        if: inputs.use_zstd_update
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          zstd_fail() { echo "::error::$1"; exit 1; }
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/zstd-1.5.6-6.12.patch"
+          [ -f "$PATCH_FILE" ] || zstd_fail "zstd 1.5.6 patch not found"
+
+          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
+          elif grep -q 'ZSTD_VERSION_RELEASE  6' include/linux/zstd_lib.h 2>/dev/null; then
+            echo "lib/zstd 1.5.6 already applied"
+          else
+            zstd_fail "lib/zstd 1.5.6 patch failed"
+          fi
+
+          grep -q 'ZSTD_VERSION_RELEASE  6' include/linux/zstd_lib.h \
+            || zstd_fail "lib/zstd 1.5.6 version check failed"
+          echo "lib/zstd updated to 1.5.6"
+
+      - name: Enable -O3 compiler optimization
+        if: inputs.use_o3
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          o3_fail() { echo "::error::$1"; exit 1; }
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/cc-optimize-o3-6.12.patch"
+          [ -f "$PATCH_FILE" ] || o3_fail "-O3 patch not found"
+
+          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
+          elif grep -q '^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$' init/Kconfig 2>/dev/null; then
+            echo "-O3 patch already applied"
+          else
+            o3_fail "-O3 patch failed"
+          fi
+
+          grep -q '^config CC_OPTIMIZE_FOR_PERFORMANCE_O3$' init/Kconfig || o3_fail "-O3 Kconfig missing"
+          grep -q '^else ifdef CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3$' Makefile || o3_fail "-O3 Makefile wiring missing"
+          sed -i '/^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y$/d' "$DEFCONFIG"
+          grep -q '^# CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE is not set$' "$DEFCONFIG" \
+            || echo '# CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE is not set' >> "$DEFCONFIG"
+          grep -q '^CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y$' "$DEFCONFIG" \
+            || echo 'CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=y' >> "$DEFCONFIG"
+          echo "Compiler -O3 enabled"
+
+      - name: Disable init_on_alloc default
+        if: inputs.disable_init_on_alloc
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          if grep -q '^CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y$' "$DEFCONFIG"; then
+            sed -i 's|^CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y$|# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set|' "$DEFCONFIG"
+          elif ! grep -q '^# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set$' "$DEFCONFIG"; then
+            echo '# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set' >> "$DEFCONFIG"
+          fi
+          grep -q '^# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set$' "$DEFCONFIG" \
+            || { echo "::error::Failed to disable CONFIG_INIT_ON_ALLOC_DEFAULT_ON"; exit 1; }
+          echo "CONFIG_INIT_ON_ALLOC_DEFAULT_ON disabled"
 
       - name: Configure kernel options
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -1285,6 +1417,11 @@ jobs:
                 echo "::error::${sym} is not set (actual: ${actual:-unset})"
                 FAIL=1
               fi
+            elif [ "$expected" = "n" ]; then
+              if [ -n "$actual" ] && [ "$actual" != "n" ]; then
+                echo "::error::${sym} expected disabled, got ${actual}"
+                FAIL=1
+              fi
             elif [ "$actual" != "$expected" ]; then
               echo "::error::${sym} expected ${expected}, got ${actual:-unset}"
               FAIL=1
@@ -1301,7 +1438,14 @@ jobs:
           require CONFIG_HZ 1000
           require CONFIG_HZ_1000 y
           require CONFIG_NO_HZ_IDLE y
-          require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
+          if [ "${{ inputs.use_o3 }}" = "true" ]; then
+            require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3 y
+          else
+            require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
+          fi
+          if [ "${{ inputs.disable_init_on_alloc }}" = "true" ]; then
+            require CONFIG_INIT_ON_ALLOC_DEFAULT_ON n
+          fi
           require CONFIG_LTO_NONE y
 
           if [ "${{ inputs.enable_susfs }}" = "true" ]; then
@@ -1334,6 +1478,9 @@ jobs:
               CONFIG_WIREGUARD; do
               require "$sym" any
             done
+            require CONFIG_NET_SCH_DEFAULT y
+            require CONFIG_DEFAULT_FQ y
+            require CONFIG_DEFAULT_NET_SCH '"fq"'
           fi
           if [ "${{ inputs.use_perf_tuning }}" = "true" ]; then
             for sym in \
@@ -1341,6 +1488,8 @@ jobs:
               CONFIG_IOSCHED_BFQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL; do
               require "$sym" any
             done
+            require CONFIG_ZRAM_DEF_COMP_LZ4 y
+            require CONFIG_ZRAM_DEF_COMP '"lz4"'
           fi
           if [ "${{ inputs.use_bore }}" = "true" ]; then
             require CONFIG_SCHED_BORE y
@@ -1353,6 +1502,9 @@ jobs:
           fi
           if [ "${{ inputs.use_adios }}" = "true" ]; then
             require CONFIG_MQ_IOSCHED_ADIOS y
+            if [ "${{ inputs.use_adios_default }}" = "true" ]; then
+              require CONFIG_MQ_IOSCHED_DEFAULT_ADIOS y
+            fi
             require CONFIG_IOSCHED_BFQ y
             require CONFIG_MQ_IOSCHED_DEADLINE y
           fi
@@ -1368,6 +1520,26 @@ jobs:
             grep -q 'prepare_to_wait_exclusive_lifo(sk_sleep(sk)' \
               "$KERNEL_ROOT/common/net/ipv4/inet_connection_sock.c" || {
               echo "::error::LIFO accept patch is missing"
+              FAIL=1
+            }
+          fi
+          if [ "${{ inputs.use_low_latency_tweaks }}" = "true" ]; then
+            grep -q 'page_cluster = 0;' "$KERNEL_ROOT/common/mm/swap.c" || {
+              echo "::error::low-latency page_cluster=0 patch is missing"
+              FAIL=1
+            }
+            grep -q 'evdev_reclaim_client' "$KERNEL_ROOT/common/drivers/input/evdev.c" || {
+              echo "::error::low-latency evdev RCU patch is missing"
+              FAIL=1
+            }
+            grep -q 'DM_CRYPT_NO_READ_WORKQUEUE' "$KERNEL_ROOT/common/drivers/md/dm-crypt.c" || {
+              echo "::error::low-latency dm-crypt patch is missing"
+              FAIL=1
+            }
+          fi
+          if [ "${{ inputs.use_zstd_update }}" = "true" ]; then
+            grep -q 'ZSTD_VERSION_RELEASE  6' "$KERNEL_ROOT/common/include/linux/zstd_lib.h" || {
+              echo "::error::lib/zstd 1.5.6 patch is missing"
               FAIL=1
             }
           fi
@@ -1588,7 +1760,8 @@ jobs:
             echo "| SukiSU-Nova | \`${BRANCH:-builtin}\` (${KSU_COMMIT_LINK}) |"
             echo "| SUSFS | ${SUSFS_INFO} |"
             echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
-            echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` |"
+            echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) |"
+            echo "| Low-latency / zstd 1.5.6 / -O3 / no init_on_alloc | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` / \`${{ inputs.use_o3 }}\` / \`${{ inputs.disable_init_on_alloc }}\` |"
             echo "| BBG / NoMount | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_nomount }}\` |"
             echo "| Droidspaces / NTSync | \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` |"
             echo "| Network / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
