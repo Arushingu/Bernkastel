@@ -86,7 +86,32 @@ on:
         type: boolean
         default: true
       disable_init_on_alloc:
-        description: "Disable CONFIG_INIT_ON_ALLOC_DEFAULT_ON (lower alloc latency, reduces memory hardening)"
+        description: "Disable CONFIG_INIT_ON_ALLOC_DEFAULT_ON (lower alloc latency; REDUCES SECURITY)"
+        required: false
+        type: boolean
+        default: true
+      disable_cpu_mitigations:
+        description: "Disable CPU mitigations and KPTI by default (Spectre v2/v4/BHB; REDUCES SECURITY)"
+        required: false
+        type: boolean
+        default: true
+      disable_mem_hardening:
+        description: "Bypass stack-zero, usercopy, KFENCE, slab-nomerge, KASAN tags (KMI-safe; REDUCES SECURITY)"
+        required: false
+        type: boolean
+        default: true
+      use_mt6789_cpu_opt:
+        description: "MT6789 CPU tuning (-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76; ARMv8.2+ only)"
+        required: false
+        type: boolean
+        default: true
+      use_mthp_64k:
+        description: "Enable 64 KB anonymous mTHP by default (ARM64 contpte, 16x TLB reach)"
+        required: false
+        type: boolean
+        default: true
+      use_teo_cpuidle:
+        description: "Prefer TEO CPU idle governor over menu by default"
         required: false
         type: boolean
         default: true
@@ -302,7 +327,12 @@ jobs:
           echo "THP ADVISE    : ${{ inputs.use_thp_advise }}"
           echo "Low-latency   : ${{ inputs.use_low_latency_tweaks }}"
           echo "zstd 1.5.6    : ${{ inputs.use_zstd_update }}"
-          echo "No init_alloc : ${{ inputs.disable_init_on_alloc }}"
+          echo "No init_alloc : ${{ inputs.disable_init_on_alloc }} (reduced security when true)"
+          echo "No CPU mitig. : ${{ inputs.disable_cpu_mitigations }} (reduced security when true)"
+          echo "No mem harden : ${{ inputs.disable_mem_hardening }} (reduced security when true)"
+          echo "MT6789 opt    : ${{ inputs.use_mt6789_cpu_opt }}"
+          echo "64 KB mTHP    : ${{ inputs.use_mthp_64k }}"
+          echo "TEO cpuidle   : ${{ inputs.use_teo_cpuidle }}"
           echo "Droidspaces   : ${{ inputs.use_droidspaces }}"
           echo "NTSync        : ${{ inputs.use_ntsync }}"
           echo "NoMount       : ${{ inputs.use_nomount }}"
@@ -1248,7 +1278,157 @@ jobs:
           fi
           grep -q '^# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set$' "$DEFCONFIG" \
             || { echo "::error::Failed to disable CONFIG_INIT_ON_ALLOC_DEFAULT_ON"; exit 1; }
+          echo "::warning title=Reduced security::CONFIG_INIT_ON_ALLOC_DEFAULT_ON is disabled (newly allocated heap pages/objects are no longer zero-initialized by default)"
           echo "CONFIG_INIT_ON_ALLOC_DEFAULT_ON disabled"
+
+      - name: Disable CPU mitigations and KPTI default
+        if: inputs.disable_cpu_mitigations
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          mit_fail() { echo "::error::$1"; exit 1; }
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/cpu-mitigations-off-6.12.patch"
+          [ -f "$PATCH_FILE" ] || mit_fail "CPU mitigations patch not found"
+
+          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
+          elif grep -q 'cpu_mitigations __ro_after_init = CPU_MITIGATIONS_OFF;' kernel/cpu.c 2>/dev/null; then
+            echo "CPU mitigations bypass already applied"
+          else
+            mit_fail "CPU mitigations patch failed"
+          fi
+
+          grep -q 'cpu_mitigations __ro_after_init = CPU_MITIGATIONS_OFF;' kernel/cpu.c \
+            || mit_fail "cpu_mitigations default was not changed"
+          awk '
+            /cpu_mitigations_off\(\)/ && !seen_mit { seen_mit = NR }
+            /kaslr_enabled\(\) && kaslr_requires_kpti\(\)/ && !seen_kaslr { seen_kaslr = NR }
+            END { exit !(seen_mit > 0 && seen_kaslr > 0 && seen_mit < seen_kaslr) }
+          ' arch/arm64/kernel/cpufeature.c \
+            || mit_fail "KPTI mitigations=off precedence check failed"
+          echo "::warning title=Reduced security::CPU vulnerability mitigations (Spectre v2/v4/BHB) and KPTI default to OFF"
+          echo "CPU mitigations and KPTI defaulted to off (KMI-safe)"
+
+      - name: Bypass memory hardening defaults (KMI-safe)
+        if: inputs.disable_mem_hardening
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          mh_fail() { echo "::error::$1"; exit 1; }
+          set_config() {
+            local key="$1" value="$2"
+            if grep -q "^$key=" "$DEFCONFIG"; then
+              sed -i "s|^$key=.*|$key=$value|g" "$DEFCONFIG"
+            elif grep -q "^# $key is not set" "$DEFCONFIG"; then
+              sed -i "s|^# $key is not set|$key=$value|g" "$DEFCONFIG"
+            else
+              echo "$key=$value" >> "$DEFCONFIG"
+            fi
+          }
+          unset_config() {
+            local key="$1"
+            if grep -q "^$key=" "$DEFCONFIG"; then
+              sed -i "s|^$key=.*|# $key is not set|g" "$DEFCONFIG"
+            elif ! grep -q "^# $key is not set$" "$DEFCONFIG"; then
+              echo "# $key is not set" >> "$DEFCONFIG"
+            fi
+          }
+
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/mem-hardening-bypass-6.12.patch"
+          [ -f "$PATCH_FILE" ] || mh_fail "Memory hardening bypass patch not found"
+
+          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
+          elif grep -q 'static bool enable_checks __initdata = false;' mm/usercopy.c 2>/dev/null; then
+            echo "Memory hardening bypass patch already applied"
+          else
+            mh_fail "Memory hardening bypass patch failed"
+          fi
+
+          set_config CONFIG_INIT_STACK_NONE y
+          unset_config CONFIG_INIT_STACK_ALL_ZERO
+          set_config CONFIG_KFENCE_SAMPLE_INTERVAL 0
+          set_config CONFIG_SLAB_MERGE_DEFAULT y
+
+          grep -q 'static bool enable_checks __initdata = false;' mm/usercopy.c \
+            || mh_fail "hardened_usercopy default bypass missing"
+          grep -q 'static enum kasan_arg kasan_arg __ro_after_init = KASAN_ARG_OFF;' mm/kasan/hw_tags.c \
+            || mh_fail "KASAN_HW_TAGS default bypass missing"
+          grep -q '^CONFIG_INIT_STACK_NONE=y$' "$DEFCONFIG" \
+            || mh_fail "CONFIG_INIT_STACK_NONE missing"
+          grep -q '^# CONFIG_INIT_STACK_ALL_ZERO is not set$' "$DEFCONFIG" \
+            || mh_fail "CONFIG_INIT_STACK_ALL_ZERO unset missing"
+          grep -q '^CONFIG_KFENCE_SAMPLE_INTERVAL=0$' "$DEFCONFIG" \
+            || mh_fail "CONFIG_KFENCE_SAMPLE_INTERVAL=0 missing"
+          grep -q '^CONFIG_SLAB_MERGE_DEFAULT=y$' "$DEFCONFIG" \
+            || mh_fail "CONFIG_SLAB_MERGE_DEFAULT=y missing"
+          echo "::warning title=Reduced security::Kernel memory hardening reduced (INIT_STACK_NONE, hardened_usercopy bypass, KFENCE_SAMPLE_INTERVAL=0, SLAB_MERGE_DEFAULT=y, KASAN_HW_TAGS default off)"
+          echo "KMI-safe memory hardening bypasses applied"
+
+      - name: Apply MT6789 CPU optimization
+        if: inputs.use_mt6789_cpu_opt
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          cpu_fail() { echo "::error::$1"; exit 1; }
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/cpu-opt-mt6789-6.12.patch"
+          [ -f "$PATCH_FILE" ] || cpu_fail "MT6789 CPU optimization patch not found"
+
+          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
+          elif grep -q -- '-march=armv8.2-a+lse+crc+rcpc' arch/arm64/Makefile 2>/dev/null; then
+            echo "MT6789 CPU optimization already applied"
+          else
+            cpu_fail "MT6789 CPU optimization patch failed"
+          fi
+
+          grep -q -- '-march=armv8.2-a+lse+crc+rcpc' arch/arm64/Makefile \
+            || cpu_fail "ARMv8.2-A -march flag missing"
+          grep -q -- '-mtune=cortex-a76' arch/arm64/Makefile \
+            || cpu_fail "Cortex-A76 -mtune flag missing"
+          echo "MT6789 CPU optimization applied (-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76)"
+
+      - name: Enable 64 KB anonymous mTHP default
+        if: inputs.use_mthp_64k
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          mthp_fail() { echo "::error::$1"; exit 1; }
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/mthp-64k-default-6.12.patch"
+          [ -f "$PATCH_FILE" ] || mthp_fail "64 KB mTHP patch not found"
+
+          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
+          elif grep -q 'huge_anon_orders_always = BIT(16 - PAGE_SHIFT);' mm/huge_memory.c 2>/dev/null; then
+            echo "64 KB mTHP default already applied"
+          else
+            mthp_fail "64 KB mTHP patch failed"
+          fi
+
+          grep -q 'huge_anon_orders_always = BIT(16 - PAGE_SHIFT);' mm/huge_memory.c \
+            || mthp_fail "64 KB mTHP default missing"
+          echo "64 KB anonymous mTHP default enabled"
+
+      - name: Set TEO as default CPU idle governor
+        if: inputs.use_teo_cpuidle
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          teo_fail() { echo "::error::$1"; exit 1; }
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/cpuidle-teo-default-6.12.patch"
+          [ -f "$PATCH_FILE" ] || teo_fail "TEO cpuidle patch not found"
+
+          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
+          elif grep -Eq '^[[:space:]]*\.rating =[[:space:]]*21,' drivers/cpuidle/governors/teo.c 2>/dev/null; then
+            echo "TEO cpuidle default already applied"
+          else
+            teo_fail "TEO cpuidle patch failed"
+          fi
+
+          grep -Eq '^[[:space:]]*\.rating =[[:space:]]*21,' drivers/cpuidle/governors/teo.c \
+            || teo_fail "TEO cpuidle rating bump missing"
+          echo "TEO set as default CPU idle governor"
 
       - name: Configure kernel options
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -1475,6 +1655,63 @@ jobs:
           require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
           if [ "${{ inputs.disable_init_on_alloc }}" = "true" ]; then
             require CONFIG_INIT_ON_ALLOC_DEFAULT_ON n
+          fi
+          if [ "${{ inputs.disable_cpu_mitigations }}" = "true" ]; then
+            require CONFIG_CPU_MITIGATIONS y
+            require CONFIG_UNMAP_KERNEL_AT_EL0 y
+            grep -q 'cpu_mitigations __ro_after_init = CPU_MITIGATIONS_OFF;' \
+              "$KERNEL_ROOT/common/kernel/cpu.c" || {
+              echo "::error::CPU mitigations bypass patch is missing"
+              FAIL=1
+            }
+          fi
+          if [ "${{ inputs.disable_mem_hardening }}" = "true" ]; then
+            require CONFIG_INIT_STACK_NONE y
+            require CONFIG_INIT_STACK_ALL_ZERO n
+            require CONFIG_HARDENED_USERCOPY y
+            require CONFIG_KASAN_HW_TAGS y
+            require CONFIG_KFENCE y
+            require CONFIG_KFENCE_SAMPLE_INTERVAL 0
+            require CONFIG_SLAB_MERGE_DEFAULT y
+            grep -q 'static bool enable_checks __initdata = false;' \
+              "$KERNEL_ROOT/common/mm/usercopy.c" || {
+              echo "::error::hardened_usercopy bypass patch is missing"
+              FAIL=1
+            }
+            grep -q 'static enum kasan_arg kasan_arg __ro_after_init = KASAN_ARG_OFF;' \
+              "$KERNEL_ROOT/common/mm/kasan/hw_tags.c" || {
+              echo "::error::KASAN_HW_TAGS bypass patch is missing"
+              FAIL=1
+            }
+          fi
+          if [ "${{ inputs.use_mt6789_cpu_opt }}" = "true" ]; then
+            grep -q -- '-march=armv8.2-a+lse+crc+rcpc' \
+              "$KERNEL_ROOT/common/arch/arm64/Makefile" || {
+              echo "::error::MT6789 -march patch is missing"
+              FAIL=1
+            }
+            grep -q -- '-mtune=cortex-a76' \
+              "$KERNEL_ROOT/common/arch/arm64/Makefile" || {
+              echo "::error::MT6789 -mtune patch is missing"
+              FAIL=1
+            }
+          fi
+          if [ "${{ inputs.use_mthp_64k }}" = "true" ]; then
+            require CONFIG_TRANSPARENT_HUGEPAGE y
+            require CONFIG_ARM64_CONTPTE y
+            grep -q 'huge_anon_orders_always = BIT(16 - PAGE_SHIFT);' \
+              "$KERNEL_ROOT/common/mm/huge_memory.c" || {
+              echo "::error::64 KB mTHP patch is missing"
+              FAIL=1
+            }
+          fi
+          if [ "${{ inputs.use_teo_cpuidle }}" = "true" ]; then
+            require CONFIG_CPU_IDLE_GOV_TEO y
+            grep -Eq '^[[:space:]]*\.rating =[[:space:]]*21,' \
+              "$KERNEL_ROOT/common/drivers/cpuidle/governors/teo.c" || {
+              echo "::error::TEO cpuidle default patch is missing"
+              FAIL=1
+            }
           fi
           require CONFIG_LTO_NONE y
 
@@ -1790,6 +2027,20 @@ jobs:
             echo "Personal build of Android 16 GKI 6.12.38 (\`android16-6.12-2025-09\`)."
             echo ""
             echo "> **Warning:** Flash at your own risk. Always back up your stock \`boot\` image first. The author is not responsible for bricked devices, bootloops, or any data/hardware loss."
+            if [ "${{ inputs.disable_init_on_alloc }}" = "true" ] \
+              || [ "${{ inputs.disable_cpu_mitigations }}" = "true" ] \
+              || [ "${{ inputs.disable_mem_hardening }}" = "true" ]; then
+              SEC_ITEMS=()
+              [ "${{ inputs.disable_cpu_mitigations }}" = "true" ] && SEC_ITEMS+=("CPU mitigations and KPTI (\`mitigations=off\`, Spectre v2/v4/BHB)")
+              [ "${{ inputs.disable_mem_hardening }}" = "true" ] && SEC_ITEMS+=("auto stack zeroing (\`INIT_STACK_NONE\`), \`hardened_usercopy\`, KFENCE sampling, slab isolation (\`SLAB_MERGE_DEFAULT\`), and \`KASAN_HW_TAGS\`")
+              [ "${{ inputs.disable_init_on_alloc }}" = "true" ] && SEC_ITEMS+=("\`INIT_ON_ALLOC_DEFAULT_ON\`")
+              SEC_LIST=""
+              for item in "${SEC_ITEMS[@]}"; do
+                SEC_LIST="${SEC_LIST:+${SEC_LIST}; }${item}"
+              done
+              echo ""
+              echo "> **Reduced security notice:** This build disables kernel hardening/mitigations by default for lower latency (${SEC_LIST}). Do not use this build if you require stock Android kernel hardening."
+            fi
             echo ""
             echo "### Build Info"
             echo ""
@@ -1801,7 +2052,9 @@ jobs:
             echo "| NoMount | ${NOMOUNT_INFO} |"
             echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
             echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) |"
-            echo "| Low-latency / zstd 1.5.6 / no init_on_alloc | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` / \`${{ inputs.disable_init_on_alloc }}\` |"
+            echo "| Low-latency / zstd 1.5.6 | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` |"
+            echo "| MT6789 CPU opt / 64 KB mTHP / TEO cpuidle | \`${{ inputs.use_mt6789_cpu_opt }}\` / \`${{ inputs.use_mthp_64k }}\` / \`${{ inputs.use_teo_cpuidle }}\` |"
+            echo "| Hardening off (init_alloc / CPU mitig. / mem) | \`${{ inputs.disable_init_on_alloc }}\` / \`${{ inputs.disable_cpu_mitigations }}\` / \`${{ inputs.disable_mem_hardening }}\` |"
             echo "| BBG / Droidspaces / NTSync | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` |"
             echo "| Network / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo ""
