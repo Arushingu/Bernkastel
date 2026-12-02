@@ -19,6 +19,9 @@ matching workflow inputs. They are only applied to
 | `cpu-opt-mt6789-6.12.patch` | Local `arch/arm64/Makefile` tuning for MT6789 Cortex-A76/A55 (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`; requires ARMv8.2-A CPUs with LSE, CRC32, and LRCPC) | `99c7e01e49d4ec10ad12b6e27956c2e345af2abd033228b4f3f2001961363625` |
 | `mthp-64k-default-6.12.patch` | Local `mm/huge_memory.c` default enabling 64 KB anonymous mTHP (`always`) on 4 KB-page ARM64 (`ARM64_CONTPTE`) while keeping 2 MB THP on `inherit` (`madvise`) | `165c09599b7e101cc7a35c59ac02a16f79b6b94e52d7e6d58dc92d442fea54a8` |
 | `cpuidle-teo-default-6.12.patch` | Local `drivers/cpuidle/governors/teo.c` rating bump (`19` -> `21`) so TEO is selected over `menu` (`20`) by default | `67d4f2df3d3f3a0cc19a5e0ba111953f15962262994e41ae0e5087f7863d6b2c` |
+| `bbrv3-gki-6.12.patch` | KMI-preserving Google BBRv3 (`bbr3`) port adapted from [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS) (`feat/bbrv3`, commit `dd16d6fdbb1f`) with `GFP_ATOMIC` init, OOM NULL guards, `resolve_btfids` kfunc deduplication, and `CONFIG_DEFAULT_BBR3` Kconfig support | `465fa05efaa7eb08b8cba80052e52edd2a9791b48538f7fde4dfa1b132e6f1f4` |
+| `tcp-low-latency-6.12.patch` | Local `net/ipv4/tcp_ipv4.c` defaults: `tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, and `tcp_fastopen=3` | `3c8e6169f5abe0d571c6cad9660e52bab2047584163f46398c04edf9020e6a1d` |
+| `vm-sched-low-latency-6.12.patch` | Local KMI-safe VM and scheduler defaults: THP `defrag=defer+madvise`, MGLRU `lru_gen_min_ttl=HZ` (1000 ms), `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, and `sysctl_sched_migration_cost=300us` | `8b92710133c137a7da9226e706b11a8905081e3ddf47b797b424351651b05d74` |
 
 ## Notes
 
@@ -71,3 +74,14 @@ matching workflow inputs. They are only applied to
 - `cpuidle-teo-default-6.12.patch` selects `teo` over `menu` by default
   without removing `menu`; it remains overridable via sysfs or
   `cpuidle.governor=menu`.
+- `bbrv3-gki-6.12.patch` registers Google BBRv3 as `"bbr3"` alongside
+  in-tree BBR v1 (`"bbr"`) without touching any shared kernel header or
+  struct (`ICSK_CA_PRIV_SIZE` stays 104 bytes; `struct bbr` is
+  heap-allocated with `GFP_ATOMIC` and stored as a pointer in
+  `inet_csk_ca(sk)`). Unlike the raw upstream `feat/bbrv3` 6.12 patch, it
+  fixes softirq allocation (`GFP_ATOMIC`), removes the colliding BTF kfunc
+  set that breaks `resolve_btfids` when built alongside `tcp_bbr.c`, adds
+  OOM NULL guards in all callbacks, and exposes `CONFIG_DEFAULT_BBR3`.
+- `tcp-low-latency-6.12.patch` and `vm-sched-low-latency-6.12.patch` only
+  change internal sysctl/flag initializers (zero KMI impact); all values
+  remain adjustable at runtime via `sysctl` or `/sys/kernel/mm/`.

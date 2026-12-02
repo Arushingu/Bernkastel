@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] mm, sched: tune THP defrag, MGLRU min_ttl, writeback, and migration cost
+
+Apply four KMI-safe memory management and scheduler default tweaks on
+Android 16 GKI 6.12 without altering any exported struct or symbol:
+
+- mm/huge_memory.c: default THP defrag to defer+madvise so 64 KB mTHP
+  allocations defer compaction to kswapd instead of stalling callers
+- mm/vmscan.c: default MGLRU lru_gen_min_ttl to HZ (1000 ms) to protect
+  active working sets from thrashing under memory pressure
+- mm/page-writeback.c: start background writeback at 5% dirty memory
+  and extend periodic kupdate interval to 10 s for smoother UFS I/O
+- kernel/sched/fair.c: reduce sysctl_sched_migration_cost from 500 us
+  to 300 us for snappier interactive task migration
+
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -68,7 +68,7 @@ unsigned long transparent_hugepage_flags __read_mostly =
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE_MADVISE
+ 	(1<<TRANSPARENT_HUGEPAGE_REQ_MADV_FLAG)|
+ #endif
+-	(1<<TRANSPARENT_HUGEPAGE_DEFRAG_REQ_MADV_FLAG)|
++	(1<<TRANSPARENT_HUGEPAGE_DEFRAG_KSWAPD_OR_MADV_FLAG)|
+ 	(1<<TRANSPARENT_HUGEPAGE_DEFRAG_KHUGEPAGED_FLAG)|
+ 	(1<<TRANSPARENT_HUGEPAGE_USE_ZERO_PAGE_FLAG);
+ 
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -4213,7 +4213,7 @@ static bool lruvec_is_reclaimable(struct lruvec *lruvec, struct scan_control *sc
+ }
+ 
+ /* to protect the working set of the last N jiffies */
+-static unsigned long lru_gen_min_ttl __read_mostly;
++static unsigned long lru_gen_min_ttl __read_mostly = HZ;
+ 
+ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
+ {
+--- a/mm/page-writeback.c
++++ b/mm/page-writeback.c
+@@ -73,7 +73,7 @@ static long ratelimit_pages = 32;
+ /*
+  * Start background writeback (via writeback threads) at this percentage
+  */
+-static int dirty_background_ratio = 10;
++static int dirty_background_ratio = 5;
+ 
+ /*
+  * dirty_background_bytes starts at 0 (disabled) so that it is a function of
+@@ -101,7 +101,7 @@ static unsigned long vm_dirty_bytes;
+ /*
+  * The interval between `kupdate'-style writebacks
+  */
+-unsigned int dirty_writeback_interval = 5 * 100; /* centiseconds */
++unsigned int dirty_writeback_interval = 10 * 100; /* centiseconds */
+ 
+ EXPORT_SYMBOL_GPL(dirty_writeback_interval);
+ 
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -103,7 +103,7 @@ static unsigned int normalized_sysctl_sched_base_slice	= 700000ULL;
+  */
+ unsigned int sysctl_sched_child_runs_first __read_mostly;
+ 
+-const_debug unsigned int sysctl_sched_migration_cost	= 500000UL;
++const_debug unsigned int sysctl_sched_migration_cost	= 300000UL;
+ 
+ static int __init setup_sched_thermal_decay_shift(char *str)
+ {

@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] net: ipv4: apply KMI-safe TCP low-latency defaults
+
+Adjust three per-netns TCP sysctl defaults in net/ipv4/tcp_ipv4.c for
+lower interactive network latency without touching any struct layout or
+GKI KMI symbol:
+
+- sysctl_tcp_notsent_lowat = 16384 (bound unsent socket bufferbloat)
+- sysctl_tcp_slow_start_after_idle = 0 (preserve cwnd across brief idle
+  pauses)
+- sysctl_tcp_fastopen = TFO_CLIENT_ENABLE | TFO_SERVER_ENABLE (3)
+
+--- a/net/ipv4/tcp_ipv4.c
++++ b/net/ipv4/tcp_ipv4.c
+@@ -3456,7 +3456,7 @@ static int __net_init tcp_sk_init(struct net *net)
+ 	net->ipv4.sysctl_tcp_retries2 = TCP_RETR2;
+ 	net->ipv4.sysctl_tcp_orphan_retries = 0;
+ 	net->ipv4.sysctl_tcp_fin_timeout = TCP_FIN_TIMEOUT;
+-	net->ipv4.sysctl_tcp_notsent_lowat = UINT_MAX;
++	net->ipv4.sysctl_tcp_notsent_lowat = 16384;
+ 	net->ipv4.sysctl_tcp_tw_reuse = 2;
+ 	net->ipv4.sysctl_tcp_no_ssthresh_metrics_save = 1;
+ 
+@@ -3468,7 +3468,7 @@ static int __net_init tcp_sk_init(struct net *net)
+ 	net->ipv4.sysctl_tcp_timestamps = 1;
+ 	net->ipv4.sysctl_tcp_early_retrans = 3;
+ 	net->ipv4.sysctl_tcp_recovery = TCP_RACK_LOSS_DETECTION;
+-	net->ipv4.sysctl_tcp_slow_start_after_idle = 1; /* By default, RFC2861 behavior.  */
++	net->ipv4.sysctl_tcp_slow_start_after_idle = 0;
+ 	net->ipv4.sysctl_tcp_retrans_collapse = 1;
+ 	net->ipv4.sysctl_tcp_max_reordering = 300;
+ 	net->ipv4.sysctl_tcp_dsack = 1;
+@@ -3506,7 +3506,7 @@ static int __net_init tcp_sk_init(struct net *net)
+ 	net->ipv4.sysctl_tcp_comp_sack_slack_ns = 100 * NSEC_PER_USEC;
+ 	net->ipv4.sysctl_tcp_comp_sack_nr = 44;
+ 	net->ipv4.sysctl_tcp_backlog_ack_defer = 1;
+-	net->ipv4.sysctl_tcp_fastopen = TFO_CLIENT_ENABLE;
++	net->ipv4.sysctl_tcp_fastopen = TFO_CLIENT_ENABLE | TFO_SERVER_ENABLE;
+ 	net->ipv4.sysctl_tcp_fastopen_blackhole_timeout = 0;
+ 	atomic_set(&net->ipv4.tfo_active_disable_times, 0);
+ 
