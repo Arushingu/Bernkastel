@@ -987,10 +987,12 @@ jobs:
           fi
 
           for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR3 TCP_CONG_BBR TCP_CONG_CUBIC \
-            TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP; do
+            TCP_CONG_WESTWOOD TCP_CONG_HTCP; do
             set_config "CONFIG_$cfg" y
           done
-          sed -i '/^CONFIG_DEFAULT_BBR=y$/d; /^CONFIG_DEFAULT_CUBIC=y$/d' "$DEFCONFIG"
+          sed -i '/^CONFIG_TCP_CONG_BIC=[ym]$/d; /^CONFIG_DEFAULT_BBR=y$/d; /^CONFIG_DEFAULT_CUBIC=y$/d' "$DEFCONFIG"
+          grep -q '^# CONFIG_TCP_CONG_BIC is not set$' "$DEFCONFIG" \
+            || echo '# CONFIG_TCP_CONG_BIC is not set' >> "$DEFCONFIG"
           grep -q '^# CONFIG_DEFAULT_BBR is not set$' "$DEFCONFIG" \
             || echo '# CONFIG_DEFAULT_BBR is not set' >> "$DEFCONFIG"
           grep -q '^# CONFIG_DEFAULT_CUBIC is not set$' "$DEFCONFIG" \
@@ -1038,6 +1040,7 @@ jobs:
           grep -q '^CONFIG_CIFS=y$' "$DEFCONFIG" || net_fail "CIFS config missing"
           [ -f net/ipv4/tcp_bbr3.c ] || net_fail "tcp_bbr3.c missing"
           grep -q '^CONFIG_TCP_CONG_BBR3=y$' "$DEFCONFIG" || net_fail "BBRv3 config missing"
+          grep -q '^# CONFIG_TCP_CONG_BIC is not set$' "$DEFCONFIG" || net_fail "BIC disable missing"
           grep -q '^CONFIG_DEFAULT_BBR3=y$' "$DEFCONFIG" || net_fail "DEFAULT_BBR3 config missing"
           grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"$' "$DEFCONFIG" || net_fail "BBRv3 default missing"
           grep -q 'sysctl_tcp_notsent_lowat = 16384;' net/ipv4/tcp_ipv4.c || net_fail "tcp_notsent_lowat default missing"
@@ -1793,6 +1796,7 @@ jobs:
             done
             require CONFIG_TCP_CONG_BBR3 y
             require CONFIG_TCP_CONG_BBR y
+            require CONFIG_TCP_CONG_BIC n
             require CONFIG_DEFAULT_BBR3 y
             require CONFIG_DEFAULT_TCP_CONG '"bbr3"'
             require CONFIG_NET_SCH_DEFAULT y
