@@ -41,7 +41,7 @@ on:
         type: boolean
         default: true
       use_net_enhance:
-        description: "Network enhancement (BBR + fq default qdisc, IPSet, qdiscs, IPv6 NAT, WireGuard, CIFS)"
+        description: "Network enhancement (BBRv3 + fq default qdisc, TCP low-latency, IPSet, qdiscs, IPv6 NAT, WireGuard, CIFS)"
         required: false
         type: boolean
         default: true
@@ -76,7 +76,7 @@ on:
         type: boolean
         default: true
       use_low_latency_tweaks:
-        description: "KMI-safe CachyOS low-latency tweaks (ZRAM page_cluster=0, compaction, evdev RCU, dm-crypt)"
+        description: "KMI-safe low-latency tweaks (ZRAM page_cluster=0, compaction, THP defer+madvise, MGLRU min_ttl, writeback, migration, evdev RCU, dm-crypt)"
         required: false
         type: boolean
         default: true
@@ -965,12 +965,38 @@ jobs:
           done
           set_config CONFIG_IP_SET_MAX 65534
 
-          for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC \
+          BBR3_PATCH="$GITHUB_WORKSPACE/patches/bbrv3-gki-6.12.patch"
+          TCP_LL_PATCH="$GITHUB_WORKSPACE/patches/tcp-low-latency-6.12.patch"
+          [ -f "$BBR3_PATCH" ] || net_fail "BBRv3 patch not found"
+          [ -f "$TCP_LL_PATCH" ] || net_fail "TCP low-latency patch not found"
+
+          if patch -p1 --dry-run --forward < "$BBR3_PATCH" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$BBR3_PATCH"
+          elif grep -q '^config TCP_CONG_BBR3$' net/ipv4/Kconfig && [ -f net/ipv4/tcp_bbr3.c ]; then
+            echo "BBRv3 patch already applied"
+          else
+            net_fail "BBRv3 patch failed"
+          fi
+
+          if patch -p1 --dry-run --forward < "$TCP_LL_PATCH" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$TCP_LL_PATCH"
+          elif grep -q 'sysctl_tcp_notsent_lowat = 16384;' net/ipv4/tcp_ipv4.c 2>/dev/null; then
+            echo "TCP low-latency patch already applied"
+          else
+            net_fail "TCP low-latency patch failed"
+          fi
+
+          for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR3 TCP_CONG_BBR TCP_CONG_CUBIC \
             TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP; do
             set_config "CONFIG_$cfg" y
           done
-          set_config CONFIG_DEFAULT_BBR y
-          set_config CONFIG_DEFAULT_TCP_CONG '"bbr"'
+          sed -i '/^CONFIG_DEFAULT_BBR=y$/d; /^CONFIG_DEFAULT_CUBIC=y$/d' "$DEFCONFIG"
+          grep -q '^# CONFIG_DEFAULT_BBR is not set$' "$DEFCONFIG" \
+            || echo '# CONFIG_DEFAULT_BBR is not set' >> "$DEFCONFIG"
+          grep -q '^# CONFIG_DEFAULT_CUBIC is not set$' "$DEFCONFIG" \
+            || echo '# CONFIG_DEFAULT_CUBIC is not set' >> "$DEFCONFIG"
+          set_config CONFIG_DEFAULT_BBR3 y
+          set_config CONFIG_DEFAULT_TCP_CONG '"bbr3"'
 
           for cfg in NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_CAKE \
             NET_SCH_PIE NET_SCH_FQ_PIE NET_SCH_DEFAULT DEFAULT_FQ \
@@ -1010,8 +1036,14 @@ jobs:
           grep -q '^CONFIG_NETFILTER_XT_MATCH_HL=y$' "$DEFCONFIG" || net_fail "HL match config missing"
           grep -q '^CONFIG_NF_NAT=y$' "$DEFCONFIG" || net_fail "NF_NAT config missing"
           grep -q '^CONFIG_CIFS=y$' "$DEFCONFIG" || net_fail "CIFS config missing"
-          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"$' "$DEFCONFIG" || net_fail "BBR default missing"
-          echo "Network enhancement complete"
+          [ -f net/ipv4/tcp_bbr3.c ] || net_fail "tcp_bbr3.c missing"
+          grep -q '^CONFIG_TCP_CONG_BBR3=y$' "$DEFCONFIG" || net_fail "BBRv3 config missing"
+          grep -q '^CONFIG_DEFAULT_BBR3=y$' "$DEFCONFIG" || net_fail "DEFAULT_BBR3 config missing"
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr3"$' "$DEFCONFIG" || net_fail "BBRv3 default missing"
+          grep -q 'sysctl_tcp_notsent_lowat = 16384;' net/ipv4/tcp_ipv4.c || net_fail "tcp_notsent_lowat default missing"
+          grep -q 'sysctl_tcp_slow_start_after_idle = 0;' net/ipv4/tcp_ipv4.c || net_fail "tcp_slow_start_after_idle default missing"
+          grep -q 'TFO_CLIENT_ENABLE | TFO_SERVER_ENABLE;' net/ipv4/tcp_ipv4.c || net_fail "tcp_fastopen default missing"
+          echo "Network enhancement complete (BBRv3 default + TCP low-latency)"
 
       - name: Apply conservative performance tuning
         if: inputs.use_perf_tuning
@@ -1230,7 +1262,9 @@ jobs:
           set -euo pipefail
           ll_fail() { echo "::error::$1"; exit 1; }
           PATCH_FILE="$GITHUB_WORKSPACE/patches/low-latency-tweaks-6.12.patch"
+          VM_SCHED_PATCH="$GITHUB_WORKSPACE/patches/vm-sched-low-latency-6.12.patch"
           [ -f "$PATCH_FILE" ] || ll_fail "Low-latency tweaks patch not found"
+          [ -f "$VM_SCHED_PATCH" ] || ll_fail "VM/sched low-latency patch not found"
 
           if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
             patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
@@ -1240,10 +1274,22 @@ jobs:
             ll_fail "Low-latency tweaks patch failed"
           fi
 
+          if patch -p1 --dry-run --forward < "$VM_SCHED_PATCH" >/dev/null 2>&1; then
+            patch -p1 --no-backup-if-mismatch < "$VM_SCHED_PATCH"
+          elif grep -q 'lru_gen_min_ttl __read_mostly = HZ;' mm/vmscan.c 2>/dev/null; then
+            echo "VM/sched low-latency patch already applied"
+          else
+            ll_fail "VM/sched low-latency patch failed"
+          fi
+
           grep -q 'page_cluster = 0;' mm/swap.c || ll_fail "page_cluster=0 missing"
           grep -q 'evdev_reclaim_client' drivers/input/evdev.c || ll_fail "evdev RCU reclaim missing"
           grep -q 'DM_CRYPT_NO_READ_WORKQUEUE' drivers/md/dm-crypt.c || ll_fail "dm-crypt workqueue bypass missing"
-          echo "KMI-safe low-latency tweaks applied"
+          grep -q 'TRANSPARENT_HUGEPAGE_DEFRAG_KSWAPD_OR_MADV_FLAG' mm/huge_memory.c || ll_fail "THP defer+madvise defrag missing"
+          grep -q 'lru_gen_min_ttl __read_mostly = HZ;' mm/vmscan.c || ll_fail "MGLRU min_ttl_ms=1000 default missing"
+          grep -q 'dirty_background_ratio = 5;' mm/page-writeback.c || ll_fail "dirty_background_ratio=5 missing"
+          grep -Eq 'sysctl_sched_migration_cost[[:space:]]*=[[:space:]]*300000UL;' kernel/sched/fair.c || ll_fail "sched_migration_cost=300us missing"
+          echo "KMI-safe low-latency and VM/sched tweaks applied"
 
       - name: Update lib/zstd to 1.5.6
         if: inputs.use_zstd_update
@@ -1745,9 +1791,21 @@ jobs:
               CONFIG_WIREGUARD; do
               require "$sym" any
             done
+            require CONFIG_TCP_CONG_BBR3 y
+            require CONFIG_TCP_CONG_BBR y
+            require CONFIG_DEFAULT_BBR3 y
+            require CONFIG_DEFAULT_TCP_CONG '"bbr3"'
             require CONFIG_NET_SCH_DEFAULT y
             require CONFIG_DEFAULT_FQ y
             require CONFIG_DEFAULT_NET_SCH '"fq"'
+            [ -f "$KERNEL_ROOT/common/net/ipv4/tcp_bbr3.c" ] || {
+              echo "::error::BBRv3 source file tcp_bbr3.c is missing"
+              FAIL=1
+            }
+            grep -q 'sysctl_tcp_slow_start_after_idle = 0;' "$KERNEL_ROOT/common/net/ipv4/tcp_ipv4.c" || {
+              echo "::error::TCP low-latency patch is missing"
+              FAIL=1
+            }
           fi
           if [ "${{ inputs.use_perf_tuning }}" = "true" ]; then
             for sym in \
@@ -1801,6 +1859,22 @@ jobs:
             }
             grep -q 'DM_CRYPT_NO_READ_WORKQUEUE' "$KERNEL_ROOT/common/drivers/md/dm-crypt.c" || {
               echo "::error::low-latency dm-crypt patch is missing"
+              FAIL=1
+            }
+            grep -q 'TRANSPARENT_HUGEPAGE_DEFRAG_KSWAPD_OR_MADV_FLAG' "$KERNEL_ROOT/common/mm/huge_memory.c" || {
+              echo "::error::THP defer+madvise defrag patch is missing"
+              FAIL=1
+            }
+            grep -q 'lru_gen_min_ttl __read_mostly = HZ;' "$KERNEL_ROOT/common/mm/vmscan.c" || {
+              echo "::error::MGLRU min_ttl_ms patch is missing"
+              FAIL=1
+            }
+            grep -q 'dirty_background_ratio = 5;' "$KERNEL_ROOT/common/mm/page-writeback.c" || {
+              echo "::error::dirty writeback patch is missing"
+              FAIL=1
+            }
+            grep -Eq 'sysctl_sched_migration_cost[[:space:]]*=[[:space:]]*300000UL;' "$KERNEL_ROOT/common/kernel/sched/fair.c" || {
+              echo "::error::sched_migration_cost patch is missing"
               FAIL=1
             }
           fi
@@ -2056,7 +2130,7 @@ jobs:
             echo "| MT6789 CPU opt / 64 KB mTHP / TEO cpuidle | \`${{ inputs.use_mt6789_cpu_opt }}\` / \`${{ inputs.use_mthp_64k }}\` / \`${{ inputs.use_teo_cpuidle }}\` |"
             echo "| Hardening off (init_alloc / CPU mitig. / mem) | \`${{ inputs.disable_init_on_alloc }}\` / \`${{ inputs.disable_cpu_mitigations }}\` / \`${{ inputs.disable_mem_hardening }}\` |"
             echo "| BBG / Droidspaces / NTSync | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` |"
-            echo "| Network / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
+            echo "| Network (BBRv3+fq) / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo ""
             echo "### SHA256"
             echo ""
