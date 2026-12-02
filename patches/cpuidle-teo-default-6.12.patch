@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] cpuidle: prefer TEO governor over menu by default
+
+Raise the TEO cpuidle governor rating from 19 to 21 so it beats menu
+(rating 20) as the default idle governor on Android 16 GKI 6.12. TEO
+(Timer Events Oriented) predicts short idle intervals more accurately
+for lower CPU wakeup latency. The governor remains overridable via
+cpuidle.governor= on the command line or through sysfs.
+
+--- a/drivers/cpuidle/governors/teo.c
++++ b/drivers/cpuidle/governors/teo.c
+@@ -542,7 +542,7 @@ static int teo_enable_device(struct cpuidle_driver *drv,
+ 
+ static struct cpuidle_governor teo_governor = {
+ 	.name =		"teo",
+-	.rating =	19,
++	.rating =	21,
+ 	.enable =	teo_enable_device,
+ 	.select =	teo_select,
+ 	.reflect =	teo_reflect,

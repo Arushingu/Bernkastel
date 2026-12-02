@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] mm: bypass hardened usercopy and KASAN HW tags by default (KMI-safe)
+
+Disabling CONFIG_HARDENED_USERCOPY or CONFIG_KASAN_HW_TAGS in defconfig
+breaks Android 16 GKI 6.12 KMI by altering struct kmem_cache and
+removing __check_object_size and kasan_flag_enabled. Instead, flip the
+runtime boot defaults to off so all KMI structs and exported symbols
+remain unchanged while static keys bypass the runtime checks:
+
+- mm/usercopy.c: set enable_checks = false (activates bypass_usercopy_checks
+  static branch; re-enableable with hardened_usercopy=on)
+- mm/kasan/hw_tags.c: set kasan_arg = KASAN_ARG_OFF (keeps kasan_flag_enabled
+  disabled on MTE-capable SoCs and is a no-op without MTE; re-enableable
+  with kasan=on)
+
+SECURITY WARNING: Disabling hardened usercopy and KASAN HW tags removes
+runtime memory-safety checks on kernel/user copies and MTE heap accesses.
+
+--- a/mm/usercopy.c
++++ b/mm/usercopy.c
+@@ -255,7 +255,7 @@ void __check_object_size(const void *ptr, unsigned long n, bool to_user)
+ }
+ EXPORT_SYMBOL(__check_object_size);
+ 
+-static bool enable_checks __initdata = true;
++static bool enable_checks __initdata = false;
+ 
+ static int __init parse_hardened_usercopy(char *str)
+ {
+--- a/mm/kasan/hw_tags.c
++++ b/mm/kasan/hw_tags.c
+@@ -39,7 +39,7 @@ enum kasan_arg_vmalloc {
+ 	KASAN_ARG_VMALLOC_ON,
+ };
+ 
+-static enum kasan_arg kasan_arg __ro_after_init;
++static enum kasan_arg kasan_arg __ro_after_init = KASAN_ARG_OFF;
+ static enum kasan_arg_mode kasan_arg_mode __ro_after_init;
+ static enum kasan_arg_vmalloc kasan_arg_vmalloc __initdata;
+ 
