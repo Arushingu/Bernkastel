@@ -1278,7 +1278,7 @@ jobs:
           fi
           grep -q '^# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set$' "$DEFCONFIG" \
             || { echo "::error::Failed to disable CONFIG_INIT_ON_ALLOC_DEFAULT_ON"; exit 1; }
-          echo "::warning title=Reduced security::CONFIG_INIT_ON_ALLOC_DEFAULT_ON is disabled (newly allocated heap pages/objects are no longer zero-initialized by default)"
+          echo "Note (reduced security): CONFIG_INIT_ON_ALLOC_DEFAULT_ON is disabled (newly allocated heap pages/objects are no longer zero-initialized by default)"
           echo "CONFIG_INIT_ON_ALLOC_DEFAULT_ON disabled"
 
       - name: Disable CPU mitigations and KPTI default
@@ -1306,7 +1306,7 @@ jobs:
             END { exit !(seen_mit > 0 && seen_kaslr > 0 && seen_mit < seen_kaslr) }
           ' arch/arm64/kernel/cpufeature.c \
             || mit_fail "KPTI mitigations=off precedence check failed"
-          echo "::warning title=Reduced security::CPU vulnerability mitigations (Spectre v2/v4/BHB) and KPTI default to OFF"
+          echo "Note (reduced security): CPU vulnerability mitigations (Spectre v2/v4/BHB) and KPTI default to OFF"
           echo "CPU mitigations and KPTI defaulted to off (KMI-safe)"
 
       - name: Bypass memory hardening defaults (KMI-safe)
@@ -1362,7 +1362,7 @@ jobs:
             || mh_fail "CONFIG_KFENCE_SAMPLE_INTERVAL=0 missing"
           grep -q '^CONFIG_SLAB_MERGE_DEFAULT=y$' "$DEFCONFIG" \
             || mh_fail "CONFIG_SLAB_MERGE_DEFAULT=y missing"
-          echo "::warning title=Reduced security::Kernel memory hardening reduced (INIT_STACK_NONE, hardened_usercopy bypass, KFENCE_SAMPLE_INTERVAL=0, SLAB_MERGE_DEFAULT=y, KASAN_HW_TAGS default off)"
+          echo "Note (reduced security): kernel memory hardening reduced (INIT_STACK_NONE, hardened_usercopy bypass, KFENCE_SAMPLE_INTERVAL=0, SLAB_MERGE_DEFAULT=y, KASAN_HW_TAGS default off)"
           echo "KMI-safe memory hardening bypasses applied"
 
       - name: Apply MT6789 CPU optimization
