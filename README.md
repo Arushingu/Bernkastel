@@ -20,12 +20,12 @@ Personal GitHub Actions workflow for building an Android 16 GKI `6.12.38` (`andr
 - **Schedulers & patches (testing):**
   - BORE `7.0.1r2` CPU scheduler (state relocated to KABI slot 8 to keep GKI kABI intact)
   - ADIOS `4.0.0-rc1` I/O scheduler (default MQ scheduler; BFQ/mq-deadline fallback when `use_adios_default` is off)
-  - LIFO `accept()` wakeup order, shmem/tmpfs THP `ADVISE` default, 64 KB anonymous mTHP default (`ARM64_CONTPTE`, 16x TLB reach), TEO default CPU idle governor, ZRAM `lz4` default
+  - LIFO `accept()` wakeup order, shmem/tmpfs THP `ADVISE` default, 64 KB anonymous mTHP default (`ARM64_CONTPTE`, 16x TLB reach), THP `defer+madvise` defrag, TEO default CPU idle governor, ZRAM `lz4` default
   - MT6789 (Cortex-A76/A55) CPU codegen tuning (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`; disable `use_mt6789_cpu_opt` on older ARMv8.0 hardware)
-  - KMI-safe CachyOS low-latency tweaks (`page_cluster=0`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, async RCU `evdev` reclaim, `dm-crypt` workqueue bypass) and `lib/zstd` `1.5.6`
+  - KMI-safe low-latency and VM/scheduler tweaks (`page_cluster=0`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, MGLRU `min_ttl_ms=1000`, `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `sched_migration_cost=300us`, async RCU `evdev` reclaim, `dm-crypt` workqueue bypass) and `lib/zstd` `1.5.6`
   - Optional KMI-safe hardening and CPU mitigation bypasses (`disable_init_on_alloc`, `disable_cpu_mitigations`, `disable_mem_hardening`; see security warning above)
   - CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain
-- **Containers & networking:** Droidspaces (`SYSVIPC`, `IPC_NS`, `PID_NS`, `USER_NS`, `MACVLAN`, `DEVTMPFS`, netfilter/IPSet; `CONFIG_CGROUP_PIDS` stays off to avoid breaking GKI 6.12 kABI), NTSync, BBR + `fq` default qdisc, `fq_codel`/`cake`/`pie`/`fq_pie`, IPv6 NAT, WireGuard, CIFS
+- **Containers & networking:** Droidspaces (`SYSVIPC`, `IPC_NS`, `PID_NS`, `USER_NS`, `MACVLAN`, `DEVTMPFS`, netfilter/IPSet; `CONFIG_CGROUP_PIDS` stays off to avoid breaking GKI 6.12 kABI), NTSync, KMI-preserving **BBRv3 (`bbr3`)** default (alongside BBR v1) + `fq` default qdisc, TCP low-latency defaults (`tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, `tcp_notsent_lowat=16384`), `fq_codel`/`cake`/`pie`/`fq_pie`, IPv6 NAT, WireGuard, CIFS
 
 Details and checksums for the vendored patches live in [patches/README.md](patches/README.md).
 
