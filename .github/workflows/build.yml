@@ -17,14 +17,6 @@ on:
         required: false
         type: string
         default: ""
-      artifact_upload_mode:
-        description: "Artifact upload mode"
-        required: true
-        type: choice
-        options:
-          - "AnyKernel3 only"
-          - "All artifacts"
-        default: "AnyKernel3 only"
       publish_release:
         description: "Publish build outputs to GitHub Releases"
         required: false
@@ -338,7 +330,6 @@ jobs:
           echo "NoMount       : ${{ inputs.use_nomount }}"
           echo "CVE fix       : ${{ inputs.cve_2026_43499_patch }}"
           echo "Kernel version: ${{ inputs.version }}"
-          echo "Upload mode   : ${{ inputs.artifact_upload_mode }}"
           echo "GitHub Release: ${{ inputs.publish_release }}"
           echo "========================================"
 
@@ -373,9 +364,6 @@ jobs:
           SUSFS4KSU=$GITHUB_WORKSPACE/susfs4ksu
           ANYKERNEL3=$GITHUB_WORKSPACE/AnyKernel3
           ACTION_BUILD=$GITHUB_WORKSPACE/Action-Build
-          AVBTOOL=$GITHUB_WORKSPACE/kernel-build-tools/linux-x86/bin/avbtool
-          MKBOOTIMG=$GITHUB_WORKSPACE/mkbootimg/mkbootimg.py
-          BOOT_SIGN_KEY_PATH=$GITHUB_WORKSPACE/kernel-build-tools/linux-x86/share/avb/testkey_rsa2048.pem
           EOF
 
           mkdir -p "$GITHUB_WORKSPACE/git-repo"
@@ -414,27 +402,6 @@ jobs:
           restore-keys: |
             android16-6.12-38-bazel-
             android16-6.12-bazel-
-
-      - name: Cache toolchain
-        id: cache-toolchain
-        uses: actions/cache@v6
-        with:
-          path: |
-            kernel-build-tools
-            mkbootimg
-          key: toolchain-${{ runner.os }}-v1
-
-      - name: Download toolchain
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
-        run: |
-          AOSP_MIRROR=https://android.googlesource.com
-          BRANCH=main-kernel-build-2024
-          git clone "$AOSP_MIRROR/kernel/prebuilts/build-tools" -b "$BRANCH" --depth 1 kernel-build-tools
-          git clone "$AOSP_MIRROR/platform/system/tools/mkbootimg" -b "$BRANCH" --depth 1 mkbootimg
-
-      - name: Generate signing key
-        run: |
-          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 > "$BOOT_SIGN_KEY_PATH"
 
       - name: Configure Git
         run: |
@@ -1729,46 +1696,13 @@ jobs:
           retention-days: 7
           compression-level: 9
 
-      - name: Prepare boot images
-        run: |
-          SRC_DIR="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
-          cp "$SRC_DIR/Image" ./
-          if [ "${{ inputs.artifact_upload_mode }}" = "All artifacts" ]; then
-            mkdir -p bootimgs
-            cp "$SRC_DIR/Image" ./bootimgs/
-            cp "$SRC_DIR/Image.lz4" ./bootimgs/
-          fi
-
-      - name: Create AnyKernel3 zip
-        if: inputs.artifact_upload_mode == 'All artifacts'
-        run: |
-          cd "$ANYKERNEL3"
-          ZIP_NAME="${AK3_NAME}-AnyKernel3.zip"
-          mv ../Image ./Image
-          zip -r "../$ZIP_NAME" ./*
-
-      - name: Package AnyKernel3 (AnyKernel3 only mode)
-        if: inputs.artifact_upload_mode != 'All artifacts'
-        run: |
-          mv ./Image "$ANYKERNEL3/Image"
-          mkdir -p "$GITHUB_WORKSPACE/AnyKernel3-package"
-          cp -a "$ANYKERNEL3/." "$GITHUB_WORKSPACE/AnyKernel3-package/"
-
-      - name: Build boot images
-        if: inputs.artifact_upload_mode == 'All artifacts'
-        working-directory: bootimgs
+      - name: Package AnyKernel3
         run: |
           set -euo pipefail
-          gzip -n -c -9 ./Image > ./Image.gz
-
-          for pair in "Image:boot.img" "Image.gz:boot-gz.img" "Image.lz4:boot-lz4.img"; do
-            kernel_img="${pair%%:*}"
-            boot_img="${pair#*:}"
-            "$MKBOOTIMG" --header_version 4 --kernel "$kernel_img" --output "$boot_img"
-            "$AVBTOOL" add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) \
-              --image "$boot_img" --algorithm SHA256_RSA2048 --key "$BOOT_SIGN_KEY_PATH"
-            cp "./$boot_img" "../Bernkastel-android16-6.12.38-2025-09-${boot_img}"
-          done
+          cp -f "$KERNEL_ROOT/bazel-bin/common/kernel_aarch64/Image" "$ANYKERNEL3/Image"
+          rm -rf "$GITHUB_WORKSPACE/AnyKernel3-package"
+          mkdir -p "$GITHUB_WORKSPACE/AnyKernel3-package"
+          cp -a "$ANYKERNEL3/." "$GITHUB_WORKSPACE/AnyKernel3-package/"
 
       - name: Collect patch rejects
         if: always()
@@ -1794,22 +1728,11 @@ jobs:
           done
 
       - name: Upload AnyKernel3
-        if: inputs.artifact_upload_mode != 'All artifacts'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.AK3_NAME }}-AnyKernel3
           path: "AnyKernel3-package/*"
           if-no-files-found: error
-          compression-level: 9
-
-      - name: Upload all artifacts
-        if: inputs.artifact_upload_mode == 'All artifacts'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.AK3_NAME }}-AnyKernel3
-          path: |
-            *AnyKernel3.zip
-            *.img
           compression-level: 9
 
       - name: Upload patch rejects
@@ -1850,14 +1773,7 @@ jobs:
           rm -rf "$REL_DIR" && mkdir -p "$REL_DIR"
 
           AK3_ZIP="${AK3_NAME}-AnyKernel3.zip"
-          if [ ! -f "$GITHUB_WORKSPACE/$AK3_ZIP" ]; then
-            (cd "$GITHUB_WORKSPACE/AnyKernel3-package" && zip -r "$GITHUB_WORKSPACE/$AK3_ZIP" ./*)
-          fi
-          cp "$GITHUB_WORKSPACE/$AK3_ZIP" "$REL_DIR/"
-
-          for img in "$GITHUB_WORKSPACE"/Bernkastel-android16-6.12.38-2025-09-boot*.img; do
-            cp "$img" "$REL_DIR/"
-          done
+          (cd "$GITHUB_WORKSPACE/AnyKernel3-package" && zip -r "$REL_DIR/$AK3_ZIP" ./*)
 
           for apk in "$GITHUB_WORKSPACE"/release-assets/manager/*.apk; do
             cp "$apk" "$REL_DIR/"
