@@ -1533,17 +1533,20 @@ jobs:
 
       - name: Configure kernel name
         working-directory: ${{ env.KERNEL_ROOT }}
+        env:
+          VERSION_INPUT_RAW: ${{ inputs.version }}
         run: |
+          set -euo pipefail
           sed -i '/^[[:space:]]*"protected_exports_list"[[:space:]]*:[[:space:]]*"android\/abi_gki_protected_exports_aarch64",$/d' ./common/BUILD.bazel
           sed -i '/^[[:space:]]*protected_module_names_list[[:space:]]*=[[:space:]]*":gki_[a-z0-9_]*_protected_module_names",$/d' ./common/BUILD.bazel
           python3 "$GITHUB_WORKSPACE/scripts/kleaf_fixes/strip_kmi_strict_mode.py" ./common/BUILD.bazel
           rm -rf ./common/android/abi_gki_protected_exports_*
           sed -i "/stable_scmversion_cmd/s/-maybe-dirty//g" ./build/kernel/kleaf/impl/stamp.bzl
 
-          VERSION_INPUT=$(echo "${{ inputs.version }}" | tr -d '[:space:]')
+          VERSION_INPUT=$(printf '%s' "$VERSION_INPUT_RAW" | tr -d '[:space:]')
           if [ -n "$VERSION_INPUT" ]; then
-            CLEAN_VERSION=$(echo "$VERSION_INPUT" | sed -E 's/^[0-9]+\.[0-9]+\.[0-9]+//')
-            perl -i -0777 -pe 's/(.*)echo "\$\{KERNELVERSION\}\$\{file_localversion\}\$\{config_localversion\}\$\{LOCALVERSION\}\$\{scm_version\}"/$1echo "\$\{KERNELVERSION\}'"${CLEAN_VERSION}"'"/s' ./common/scripts/setlocalversion 2>/dev/null || true
+            CLEAN_VERSION=$(printf '%s' "$VERSION_INPUT" | sed -E 's/^[0-9]+\.[0-9]+\.[0-9]+//')
+            CLEAN_VERSION="$CLEAN_VERSION" perl -i -0777 -pe 's/(.*)echo "\$\{KERNELVERSION\}\$\{file_localversion\}\$\{config_localversion\}\$\{LOCALVERSION\}\$\{scm_version\}"/$1echo "\$\{KERNELVERSION\}$ENV{CLEAN_VERSION}"/s' ./common/scripts/setlocalversion 2>/dev/null || true
             sed -i "\$s|echo \"\$res\"|echo \"${CLEAN_VERSION}\"|" ./common/scripts/setlocalversion 2>/dev/null || true
             sed -i '/^CONFIG_LOCALVERSION=/ s/="\([^"]*\)"/="'"$CLEAN_VERSION"'"/' ./common/arch/arm64/configs/gki_defconfig
           else
@@ -1551,7 +1554,7 @@ jobs:
             BID="ab$((RANDOM % 90000000 + 10000000))"
             GHASH=$(git rev-parse --verify HEAD | cut -c1-13)
             SUFFIX="-android16-5-g${GHASH}-${BID}"
-            perl -i -0777 -pe 's/(.*)echo "\$\{KERNELVERSION\}\$\{file_localversion\}\$\{config_localversion\}\$\{LOCALVERSION\}\$\{scm_version\}"/$1echo "\$\{KERNELVERSION\}'"${SUFFIX}"'\$\{config_localversion\}"/s' ./scripts/setlocalversion 2>/dev/null || true
+            SUFFIX="$SUFFIX" perl -i -0777 -pe 's/(.*)echo "\$\{KERNELVERSION\}\$\{file_localversion\}\$\{config_localversion\}\$\{LOCALVERSION\}\$\{scm_version\}"/$1echo "\$\{KERNELVERSION\}$ENV{SUFFIX}\$\{config_localversion\}"/s' ./scripts/setlocalversion 2>/dev/null || true
           fi
 
       - name: Set custom build time
@@ -1627,10 +1630,14 @@ jobs:
               sed -i '/KMI_SYMBOL_LIST_STRICT_MODE/d' ./common/build.config.gki.aarch64
 
               FRAG="common/arch/arm64/configs/ksu.fragment"
-              diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
-              cp "$DEFCONFIG.orig" "$DEFCONFIG"
+              if ! cmp -s "$DEFCONFIG.orig" "$DEFCONFIG"; then
+                diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
+                cp "$DEFCONFIG.orig" "$DEFCONFIG"
+              fi
               echo "=== Kernel config fragment ==="
-              cat "$FRAG"
+              if [ -f "$FRAG" ]; then
+                cat "$FRAG"
+              fi
               echo "=============================="
               FRAG_FLAG=""
               if [ -s "$FRAG" ]; then
@@ -1957,7 +1964,7 @@ jobs:
         if: inputs.artifact_upload_mode == 'All artifacts'
         working-directory: bootimgs
         run: |
-          gzip -n -k -f -9 ./Image > ./Image.gz
+          gzip -n -c -9 ./Image > ./Image.gz
 
           $MKBOOTIMG --header_version 4 --kernel Image --output boot.img
           $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot.img --algorithm SHA256_RSA2048 --key "$BOOT_SIGN_KEY_PATH"
@@ -1974,6 +1981,11 @@ jobs:
       - name: Collect patch rejects
         if: always()
         run: |
+          if [ -z "${KERNEL_ROOT:-}" ] || [ ! -d "$KERNEL_ROOT" ]; then
+            echo "KERNEL_ROOT not initialized; skipping reject collection"
+            echo "REJ_COUNT=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
           REJECTS_DIR="$GITHUB_WORKSPACE/patch-rejects"
           mkdir -p "$REJECTS_DIR"
           mapfile -t REJS < <(find "$KERNEL_ROOT" -type f -name '*.rej')
