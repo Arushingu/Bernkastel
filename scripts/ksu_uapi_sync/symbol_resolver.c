@@ -374,7 +374,7 @@ int __nocfi ksu_lookup_kernel_symbols(const char *const *names, unsigned long *a
     return ret;
 }
 
-void __init ksu_init_symbol_resolver()
+void __init ksu_init_symbol_resolver(void)
 {
 #if !ALWAYS_HAVE_ON_EACH_SYMBOL
     kallsyms_on_each_symbol_fn = find_kernel_symbol_exact("kallsyms_on_each_symbol");

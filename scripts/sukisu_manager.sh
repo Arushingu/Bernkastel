@@ -128,7 +128,9 @@ while IFS=$'\t' read -r NAME URL; do
 done <<< "$ASSETS"
 
 echo "SukiSU-Nova $TAG: manager $VERSION, kernel version commit ${COMMIT:-unpinned}"
-{
-  echo "managerVer=$VERSION"
-  echo "ksuCommit=$COMMIT"
-} >> "$GITHUB_OUTPUT"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  {
+    echo "managerVer=$VERSION"
+    echo "ksuCommit=$COMMIT"
+  } >> "$GITHUB_OUTPUT"
+fi

@@ -31,6 +31,7 @@ MAIN_URLS=(
   "https://codeberg.org/ShirkNeko/SukiSU/raw/branch/main/uapi/supercall.h"
 )
 MAIN_FILE=$(mktemp)
+trap 'rm -f "$MAIN_FILE"' EXIT
 for MAIN_URL in "${MAIN_URLS[@]}"; do
   for ATTEMPT in 1 2 3; do
     if curl -fsSL --http1.1 --connect-timeout 20 --speed-limit 512 --speed-time 20 --max-time 60 -o "$MAIN_FILE" "$MAIN_URL" && [ -s "$MAIN_FILE" ]; then
@@ -50,7 +51,6 @@ echo "Main UAPI: ${MAIN_UAPI:-unknown}; checkout UAPI: ${CUR_UAPI:-unknown}"
 
 if [ "${CUR_UAPI:-0}" -ge "$MAIN_UAPI" ]; then
   echo "Checkout UAPI >= main ($CUR_UAPI >= $MAIN_UAPI); nothing to synchronize"
-  rm -f "$MAIN_FILE"
   exit 0
 fi
 
@@ -265,19 +265,26 @@ PYEOF2
       echo "dispatch.c already contains do_lookup_symbols; skipping"
     fi
 
-    KSU_C="$KSU_DIR/kernel/ksu.c"
-    if [ -f "$KSU_C" ] && ! grep -q '#include "infra/symbol_resolver.c"' "$KSU_C"; then
-      sed -i 's|^#include "infra/event_queue.c"|#include "infra/event_queue.c"\n#include "infra/symbol_resolver.c"|' "$KSU_C" \
-        || fail "Failed to include symbol_resolver.c in ksu.c"
-      grep -q '#include "infra/symbol_resolver.c"' "$KSU_C" || fail "ksu.c symbol_resolver.c verification failed"
-      echo "ksu.c: included infra/symbol_resolver.c"
-    elif [ -f "$KSU_C" ]; then
-      echo "ksu.c already includes symbol_resolver.c; skipping"
-    fi
+    KSU_C=""
+    for cand in "$KSU_DIR/kernel/ksu.c" "$KSU_DIR/kernel/ksu_main.c"; do
+      if [ -f "$cand" ]; then
+        KSU_C="$cand"
+        break
+      fi
+    done
+    if [ -n "$KSU_C" ]; then
+      if ! grep -q '#include "infra/symbol_resolver.c"' "$KSU_C"; then
+        sed -i 's|^#include "infra/event_queue.c"|#include "infra/event_queue.c"\n#include "infra/symbol_resolver.c"|' "$KSU_C" \
+          || fail "Failed to include symbol_resolver.c in $KSU_C"
+        grep -q '#include "infra/symbol_resolver.c"' "$KSU_C" || fail "$KSU_C symbol_resolver.c verification failed"
+        echo "$(basename "$KSU_C"): included infra/symbol_resolver.c"
+      else
+        echo "$(basename "$KSU_C") already includes symbol_resolver.c; skipping"
+      fi
 
-    if ! grep -q 'ksu_init_symbol_resolver' "$KSU_C" 2>/dev/null; then
-      python3 - "$KSU_C" <<'PYEOF3'
-import sys, re
+      if ! grep -q 'ksu_init_symbol_resolver' "$KSU_C"; then
+        python3 - "$KSU_C" <<'PYEOF3'
+import sys
 path = sys.argv[1]
 s = open(path, encoding="utf-8", errors="surrogateescape").read()
 if "ksu_init_symbol_resolver();" not in s:
@@ -291,8 +298,11 @@ if "ksu_init_symbol_resolver();" not in s:
 else:
     print("ksu.c already calls ksu_init_symbol_resolver(); skipping")
 PYEOF3
+      else
+        echo "$(basename "$KSU_C") already calls ksu_init_symbol_resolver(); skipping"
+      fi
     else
-      echo "ksu.c already calls ksu_init_symbol_resolver(); skipping"
+      echo "::warning::Neither kernel/ksu.c nor kernel/ksu_main.c found; skipping symbol_resolver wiring"
     fi
   fi
 else
@@ -302,4 +312,3 @@ fi
 FINAL_UAPI=$(read_uapi "$UAPI_FILE")
 [ "${FINAL_UAPI:-0}" -eq "$MAIN_UAPI" ] || fail "UAPI version verification failed (expected $MAIN_UAPI, got ${FINAL_UAPI:-unknown})"
 echo "UAPI sync complete: $CUR_UAPI -> $FINAL_UAPI (main $MAIN_UAPI)"
-rm -f "$MAIN_FILE"

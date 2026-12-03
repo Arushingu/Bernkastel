@@ -197,7 +197,9 @@ else:
         open(p, "w", encoding="utf-8", errors="surrogateescape").write(s.replace(old2, new2, 1))
         print("fs/susfs.c: added the SUSFS path-hiding LOOP fallback")
 PYEOF
-  grep -n 'SUSFS_SUS_PATH_LOOP_FALLBACK' fs/susfs.c | head
+  grep -n 'SUSFS_SUS_PATH_LOOP_FALLBACK' fs/susfs.c | head || true
+elif [ -f fs/susfs.c ] && grep -qF 'SUSFS_SUS_PATH_LOOP_FALLBACK' fs/susfs.c; then
+  echo "fs/susfs.c: SUSFS path-hiding LOOP fallback already present; skipping"
 else
   echo "::warning::fs/susfs.c has no susfs_add_sus_path; skipping path-hiding fallback"
 fi

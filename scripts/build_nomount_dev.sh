@@ -78,6 +78,7 @@ cp -a "$WORK_DIR/nomount/module" "$OUT_DIR"
 mkdir -p "$OUT_DIR/bin" "$OUT_DIR/lkm"
 mv "$WORK_DIR"/bin/* "$OUT_DIR/bin/"
 
+sed -i 's/\r$//' "$OUT_DIR/module.prop"
 BASE_VERSION=$(sed -n 's/^version=//p' "$OUT_DIR/module.prop" | tr -d '\r ')
 [ -n "$BASE_VERSION" ] || BASE_VERSION="v2.3.1"
 sed -i "s/^versionCode=.*/versionCode=${COMMIT_COUNT}/" "$OUT_DIR/module.prop"
@@ -92,13 +93,19 @@ if curl -fsSL --retry 3 --max-time 60 \
   "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.1.tgz" \
   | tar -xz -C "$WORK_DIR" --strip-components=2 package/bin/esbuild \
   && [ -x "$WORK_DIR/esbuild" ]; then
-  "$WORK_DIR/esbuild" "$WORK_DIR/nomount/module/webroot/index.js" \
-    --bundle --format=esm --minify --charset=utf8 \
-    --outfile="$OUT_DIR/webroot/index.js"
-  "$WORK_DIR/esbuild" "$WORK_DIR/nomount/module/webroot/styles.css" \
-    --minify --outfile="$OUT_DIR/webroot/styles.css"
-  tr '\n' ' ' < "$WORK_DIR/nomount/module/webroot/index.html" \
-    | sed 's/  */ /g' | sed 's/> </></g' > "$OUT_DIR/webroot/index.html"
+  if [ -f "$WORK_DIR/nomount/module/webroot/index.js" ]; then
+    "$WORK_DIR/esbuild" "$WORK_DIR/nomount/module/webroot/index.js" \
+      --bundle --format=esm --minify --charset=utf8 \
+      --outfile="$OUT_DIR/webroot/index.js"
+  fi
+  if [ -f "$WORK_DIR/nomount/module/webroot/styles.css" ]; then
+    "$WORK_DIR/esbuild" "$WORK_DIR/nomount/module/webroot/styles.css" \
+      --minify --outfile="$OUT_DIR/webroot/styles.css"
+  fi
+  if [ -f "$WORK_DIR/nomount/module/webroot/index.html" ]; then
+    tr '\n' ' ' < "$WORK_DIR/nomount/module/webroot/index.html" \
+      | sed 's/  */ /g' | sed 's/> </></g' > "$OUT_DIR/webroot/index.html"
+  fi
 else
   echo "::warning::esbuild download failed; keeping unminified webroot assets"
 fi
