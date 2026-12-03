@@ -1818,7 +1818,7 @@ jobs:
       - name: Download manager APKs for release
         if: inputs.publish_release && needs.get-manager.outputs.managerVer != ''
         continue-on-error: true
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: SukiSU-Nova-Manager-${{ needs.get-manager.outputs.managerVer }}
           path: release-assets/manager
@@ -1826,7 +1826,7 @@ jobs:
       - name: Download NoMount module for release
         if: inputs.publish_release && inputs.use_nomount && needs.get-manager.outputs.nomountTag != ''
         continue-on-error: true
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: NoMount-${{ needs.get-manager.outputs.nomountTag }}
           path: release-assets/nomount

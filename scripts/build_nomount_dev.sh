@@ -90,7 +90,7 @@ for f in "$OUT_DIR"/webroot/locales/*.json; do
 done
 
 if curl -fsSL --retry 3 --max-time 60 \
-  "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.1.tgz" \
+  "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz" \
   | tar -xz -C "$WORK_DIR" --strip-components=2 package/bin/esbuild \
   && [ -x "$WORK_DIR/esbuild" ]; then
   if [ -f "$WORK_DIR/nomount/module/webroot/index.js" ]; then
