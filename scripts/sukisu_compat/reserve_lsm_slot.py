@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Reserve static-call LSM slots in include/linux/lsm_count.h for KSU and BBG.
+
+Linux 6.12 sizes the static LSM hook arrays from MAX_LSM_COUNT at build time
+and panics with "Too many LSMs registered" if out-of-tree LSMs register without
+reserved slots. Run with --verify to validate an already-patched header.
+"""
 
 import argparse
 from pathlib import Path

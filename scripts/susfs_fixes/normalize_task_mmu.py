@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Adapt SUSFS fs/proc/task_mmu.c patch hunks to Android 16 GKI 6.12.38.
+
+Upstream SUSFS tracks newer 6.12 sublevels that renamed vma_pages() to
+vma_data_pages() and refactored show_smaps_rollup(). When targeting 6.12.38,
+this script rewrites those hunks in-place so the patch applies cleanly.
+"""
 
 import re
 import sys

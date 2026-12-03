@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Disable Kleaf check_defconfig assertions in Starlark build definitions.
+
+Custom defconfig fragments diverge from stock gki_defconfig; this script sets
+check_defconfig to "disabled" (and check_defconfig_minimized to False) across
+BUILD.bazel and common_kernels.bzl so Kleaf accepts the fragment.
+"""
 
 import os
 import re

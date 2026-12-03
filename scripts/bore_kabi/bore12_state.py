@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Relocate BORE's inline struct bore_ctx out of task_struct for GKI 6.12 KMI.
+
+Replacing the KABI reserve union with an out-of-line pointer in KABI slot 8 via
+ANDROID_KABI_USE() prevents gendwarfksyms/genksyms from changing module_layout
+CRCs when vendor modules expect stock task_struct layout.
+"""
 
 import sys
 

@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Rewrite BORE task_struct->bore value accessors for out-of-line pointer storage.
+
+Pairs with bore12_state.py: converts ->bore. to ->bore->, adds NULL guards for
+early/OOM tasks, and injects kzalloc/kfree lifecycle hooks in kernel/fork.c and
+kernel/sched/bore.c.
+"""
 
 import re
 import sys

@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Drop missing <trace/hooks/...> context lines from SUSFS include hunks.
+
+Upstream SUSFS patches sometimes include vendor trace-hook header lines that do
+not exist on android16-6.12-2025-09, causing hunk rejection when adding
+<linux/susfs_def.h>. Missing context lines are pruned and hunk counts adjusted.
+"""
 
 import re
 import sys

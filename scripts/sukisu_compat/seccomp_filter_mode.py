@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""Switch SukiSU-Nova's setresuid seccomp bypass to filter-cache allowlisting.
+
+Replaces disable_seccomp() calls in kernel/hook/lsm_hook.c with targeted
+ksu_seccomp_allow_cache(..., __NR_reboot) calls on Linux >= 5.10 and wires
+infra/seccomp_cache.c into the kernel aggregate translation unit.
+"""
 
 import re
 import sys
