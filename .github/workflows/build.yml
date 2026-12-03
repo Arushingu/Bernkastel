@@ -762,40 +762,16 @@ jobs:
             sed -i '/^static struct ns_common \*ipcns_get(/i EXPORT_SYMBOL(put_ipc_ns);' ipc/namespace.c
           fi
 
-          enable_config() {
-            local cfg="$1"
-            if grep -q "^${cfg}=y" "$DEFCONFIG"; then
-              echo "  already enabled: $cfg"
-            elif grep -q "^# ${cfg} is not set" "$DEFCONFIG"; then
-              sed -i "s/^# ${cfg} is not set$/${cfg}=y/" "$DEFCONFIG"
-            else
-              echo "${cfg}=y" >> "$DEFCONFIG"
-            fi
-          }
-          config_defined() {
-            local name="${1#CONFIG_}"
-            grep -RqsE --include='Kconfig*' "^[[:space:]]*(menuconfig|config)[[:space:]]+${name}$" .
-          }
-          enable_config_if_defined() {
-            if config_defined "$1"; then enable_config "$1"; fi
-          }
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
 
-          enable_config CONFIG_SYSVIPC
-          enable_config CONFIG_POSIX_MQUEUE
-          enable_config CONFIG_IPC_NS
-          enable_config CONFIG_PID_NS
-          enable_config CONFIG_USER_NS
-          enable_config CONFIG_DEVTMPFS
-          enable_config CONFIG_MACVLAN
-          enable_config_if_defined CONFIG_NETFILTER_XT_MATCH_ADDRTYPE
-          enable_config_if_defined CONFIG_NETFILTER_XT_TARGET_LOG
-          enable_config_if_defined CONFIG_NETFILTER_XT_MATCH_RECENT
-          enable_config_if_defined CONFIG_IP_SET
-          enable_config_if_defined CONFIG_IP_SET_HASH_IP
-          enable_config_if_defined CONFIG_IP_SET_HASH_NET
-          enable_config_if_defined CONFIG_NETFILTER_XT_SET
-          enable_config_if_defined CONFIG_NETFILTER_XT_TARGET_REJECT
-          enable_config_if_defined CONFIG_IP_NF_TARGET_REJECT
+          for cfg in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS USER_NS DEVTMPFS MACVLAN; do
+            kconfig_set "CONFIG_$cfg" y
+          done
+          for cfg in NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_TARGET_LOG \
+            NETFILTER_XT_MATCH_RECENT IP_SET IP_SET_HASH_IP IP_SET_HASH_NET \
+            NETFILTER_XT_SET NETFILTER_XT_TARGET_REJECT IP_NF_TARGET_REJECT; do
+            kconfig_enable_if_defined "CONFIG_$cfg"
+          done
 
           echo "Droidspaces integration complete"
 
@@ -940,17 +916,8 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           net_fail() { echo "::error::$1"; exit 1; }
-          set_config() {
-            local key="$1" value="$2"
-            if grep -q "^$key=" "$DEFCONFIG"; then
-              sed -i "s|^$key=.*|$key=$value|g" "$DEFCONFIG"
-            elif grep -q "^# $key is not set" "$DEFCONFIG"; then
-              sed -i "s|^# $key is not set|$key=$value|g" "$DEFCONFIG"
-            else
-              echo "$key=$value" >> "$DEFCONFIG"
-            fi
-          }
 
           for cfg in IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
             IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
@@ -961,58 +928,36 @@ jobs:
             NETFILTER_XT_MATCH_RECENT NETFILTER_XT_TARGET_HL NETFILTER_XT_MATCH_HL \
             NETFILTER_ADVANCED NF_NAT IP6_NF_NAT IP6_NF_TARGET_MASQUERADE \
             IP_NF_TARGET_REJECT IP6_NF_TARGET_REJECT; do
-            set_config "CONFIG_$cfg" y
+            kconfig_set "CONFIG_$cfg" y
           done
-          set_config CONFIG_IP_SET_MAX 65534
+          kconfig_set CONFIG_IP_SET_MAX 65534
 
-          BBR3_PATCH="$GITHUB_WORKSPACE/patches/bbrv3-gki-6.12.patch"
-          TCP_LL_PATCH="$GITHUB_WORKSPACE/patches/tcp-low-latency-6.12.patch"
-          [ -f "$BBR3_PATCH" ] || net_fail "BBRv3 patch not found"
-          [ -f "$TCP_LL_PATCH" ] || net_fail "TCP low-latency patch not found"
-
-          if patch -p1 --dry-run --forward < "$BBR3_PATCH" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$BBR3_PATCH"
-          elif grep -q '^config TCP_CONG_BBR3$' net/ipv4/Kconfig && [ -f net/ipv4/tcp_bbr3.c ]; then
-            echo "BBRv3 patch already applied"
-          else
-            net_fail "BBRv3 patch failed"
-          fi
-
-          if patch -p1 --dry-run --forward < "$TCP_LL_PATCH" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$TCP_LL_PATCH"
-          elif grep -q 'sysctl_tcp_notsent_lowat = 16384;' net/ipv4/tcp_ipv4.c 2>/dev/null; then
-            echo "TCP low-latency patch already applied"
-          else
-            net_fail "TCP low-latency patch failed"
-          fi
+          apply_patch_once "$GITHUB_WORKSPACE/patches/bbrv3-gki-6.12.patch" \
+            net/ipv4/Kconfig '^config TCP_CONG_BBR3$' "BBRv3"
+          apply_patch_once "$GITHUB_WORKSPACE/patches/tcp-low-latency-6.12.patch" \
+            net/ipv4/tcp_ipv4.c 'sysctl_tcp_notsent_lowat = 16384;' "TCP low-latency"
 
           for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR3 TCP_CONG_BBR TCP_CONG_CUBIC \
             TCP_CONG_WESTWOOD TCP_CONG_HTCP; do
-            set_config "CONFIG_$cfg" y
+            kconfig_set "CONFIG_$cfg" y
           done
-          sed -i '/^CONFIG_TCP_CONG_BIC=[ym]$/d; /^CONFIG_DEFAULT_BBR=y$/d; /^CONFIG_DEFAULT_CUBIC=y$/d' "$DEFCONFIG"
-          grep -q '^# CONFIG_TCP_CONG_BIC is not set$' "$DEFCONFIG" \
-            || echo '# CONFIG_TCP_CONG_BIC is not set' >> "$DEFCONFIG"
-          grep -q '^# CONFIG_DEFAULT_BBR is not set$' "$DEFCONFIG" \
-            || echo '# CONFIG_DEFAULT_BBR is not set' >> "$DEFCONFIG"
-          grep -q '^# CONFIG_DEFAULT_CUBIC is not set$' "$DEFCONFIG" \
-            || echo '# CONFIG_DEFAULT_CUBIC is not set' >> "$DEFCONFIG"
-          set_config CONFIG_DEFAULT_BBR3 y
-          set_config CONFIG_DEFAULT_TCP_CONG '"bbr3"'
+          kconfig_unset CONFIG_TCP_CONG_BIC
+          kconfig_unset CONFIG_DEFAULT_BBR
+          kconfig_unset CONFIG_DEFAULT_CUBIC
+          kconfig_set CONFIG_DEFAULT_BBR3 y
+          kconfig_set CONFIG_DEFAULT_TCP_CONG '"bbr3"'
 
           for cfg in NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_CAKE \
             NET_SCH_PIE NET_SCH_FQ_PIE NET_SCH_DEFAULT DEFAULT_FQ \
             NET_ACT_CONNMARK \
             IP_NF_TARGET_TTL IP6_NF_TARGET_HL IP6_NF_MATCH_HL WIREGUARD; do
-            set_config "CONFIG_$cfg" y
+            kconfig_set "CONFIG_$cfg" y
           done
-          sed -i '/^CONFIG_DEFAULT_PFIFO_FAST=y$/d' "$DEFCONFIG"
-          grep -q '^# CONFIG_DEFAULT_PFIFO_FAST is not set$' "$DEFCONFIG" \
-            || echo '# CONFIG_DEFAULT_PFIFO_FAST is not set' >> "$DEFCONFIG"
-          set_config CONFIG_DEFAULT_NET_SCH '"fq"'
+          kconfig_unset CONFIG_DEFAULT_PFIFO_FAST
+          kconfig_set CONFIG_DEFAULT_NET_SCH '"fq"'
 
           for cfg in CIFS NETWORK_FILESYSTEMS KEYS CIFS_XATTR CIFS_POSIX; do
-            set_config "CONFIG_$cfg" y
+            kconfig_set "CONFIG_$cfg" y
           done
 
           if grep -q '^CONFIG_CIFS=y$' "$DEFCONFIG"; then
@@ -1053,57 +998,36 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           perf_fail() { echo "::error::$1"; exit 1; }
-          set_config() {
-            local key="$1" value="$2"
-            if grep -q "^$key=" "$DEFCONFIG"; then
-              sed -i "s|^$key=.*|$key=$value|g" "$DEFCONFIG"
-            elif grep -q "^# $key is not set" "$DEFCONFIG"; then
-              sed -i "s|^# $key is not set|$key=$value|g" "$DEFCONFIG"
-            else
-              echo "$key=$value" >> "$DEFCONFIG"
-            fi
-          }
-          config_defined() {
-            local name="${1#CONFIG_}"
-            grep -RqsE --include='Kconfig*' "^[[:space:]]*(menuconfig|config)[[:space:]]+${name}$" .
-          }
 
           for cfg in MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER IOSCHED_BFQ; do
-            if config_defined "$cfg"; then
-              set_config "CONFIG_$cfg" y
+            if kconfig_is_defined "$cfg"; then
+              kconfig_set "CONFIG_$cfg" y
             else
               echo "::warning::$cfg is not defined by this kernel"
             fi
           done
-          if config_defined BFQ_GROUP_IOSCHED; then
-            set_config CONFIG_BFQ_GROUP_IOSCHED y
-          fi
-          if config_defined CPU_FREQ_GOV_SCHEDUTIL; then
-            set_config CONFIG_CPU_FREQ_GOV_SCHEDUTIL y
-          fi
+          kconfig_enable_if_defined CONFIG_BFQ_GROUP_IOSCHED
+          kconfig_enable_if_defined CONFIG_CPU_FREQ_GOV_SCHEDUTIL
           for cfg in NET_SCH_FQ_CODEL NET_SCH_CAKE; do
-            set_config "CONFIG_$cfg" y
+            kconfig_set "CONFIG_$cfg" y
           done
-          if config_defined TCP_CONG_BBR; then
-            set_config CONFIG_TCP_CONG_BBR y
-          fi
-          if config_defined ZRAM_DEF_COMP_LZ4; then
-            set_config CONFIG_ZRAM_DEF_COMP_LZ4 y
-            sed -i '/^CONFIG_ZRAM_DEF_COMP_LZORLE=y$/d' "$DEFCONFIG"
-            grep -q '^# CONFIG_ZRAM_DEF_COMP_LZORLE is not set$' "$DEFCONFIG" \
-              || echo '# CONFIG_ZRAM_DEF_COMP_LZORLE is not set' >> "$DEFCONFIG"
+          kconfig_enable_if_defined CONFIG_TCP_CONG_BBR
+          if kconfig_is_defined ZRAM_DEF_COMP_LZ4; then
+            kconfig_set CONFIG_ZRAM_DEF_COMP_LZ4 y
+            kconfig_unset CONFIG_ZRAM_DEF_COMP_LZORLE
           fi
 
           grep -q '^CONFIG_MQ_IOSCHED_DEADLINE=y$' "$DEFCONFIG" || perf_fail "mq-deadline missing"
           grep -q '^CONFIG_MQ_IOSCHED_KYBER=y$' "$DEFCONFIG" || perf_fail "Kyber missing"
-          if config_defined IOSCHED_BFQ; then
+          if kconfig_is_defined IOSCHED_BFQ; then
             grep -q '^CONFIG_IOSCHED_BFQ=y$' "$DEFCONFIG" || perf_fail "BFQ missing"
           fi
-          if config_defined CPU_FREQ_GOV_SCHEDUTIL; then
+          if kconfig_is_defined CPU_FREQ_GOV_SCHEDUTIL; then
             grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' "$DEFCONFIG" || perf_fail "schedutil missing"
           fi
-          if config_defined ZRAM_DEF_COMP_LZ4; then
+          if kconfig_is_defined ZRAM_DEF_COMP_LZ4; then
             grep -q '^CONFIG_ZRAM_DEF_COMP_LZ4=y$' "$DEFCONFIG" || perf_fail "ZRAM LZ4 default missing"
           fi
           echo "Performance tuning complete"
@@ -1113,28 +1037,11 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           bore_fail() { echo "::error::$1"; exit 1; }
-          set_config() {
-            local key="$1" value="$2"
-            if grep -q "^$key=" "$DEFCONFIG"; then
-              sed -i "s|^$key=.*|$key=$value|g" "$DEFCONFIG"
-            elif grep -q "^# $key is not set" "$DEFCONFIG"; then
-              sed -i "s|^# $key is not set|$key=$value|g" "$DEFCONFIG"
-            else
-              echo "$key=$value" >> "$DEFCONFIG"
-            fi
-          }
 
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/bore-7.0.1r2-gki-6.12.patch"
-          [ -f "$PATCH_FILE" ] || bore_fail "BORE patch not found"
-
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q '^config SCHED_BORE' init/Kconfig && [ -f kernel/sched/bore.c ]; then
-            echo "BORE already applied"
-          else
-            bore_fail "BORE patch failed"
-          fi
+          apply_patch_once "$GITHUB_WORKSPACE/patches/bore-7.0.1r2-gki-6.12.patch" \
+            init/Kconfig '^config SCHED_BORE$' "BORE 7.0.1r2"
 
           echo "Relocating bore_ctx out of task_struct..."
           python3 "$GITHUB_WORKSPACE/scripts/bore_kabi/bore12_state.py" include/linux/sched.h \
@@ -1158,7 +1065,7 @@ jobs:
           fi
           grep -q 'p->bore = NULL;' kernel/fork.c || bore_fail "BORE fork NULL hook missing"
           grep -q 'kfree(tsk->bore);' kernel/fork.c || bore_fail "BORE free hook missing"
-          set_config CONFIG_SCHED_BORE y
+          kconfig_set CONFIG_SCHED_BORE y
           grep -q '^CONFIG_SCHED_BORE=y$' "$DEFCONFIG" || bore_fail "BORE config missing"
           echo "BORE 7.0.1r2 applied (KMI-preserving)"
 
@@ -1167,46 +1074,23 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           adios_fail() { echo "::error::$1"; exit 1; }
-          set_config() {
-            local key="$1" value="$2"
-            if grep -q "^$key=" "$DEFCONFIG"; then
-              sed -i "s|^$key=.*|$key=$value|g" "$DEFCONFIG"
-            elif grep -q "^# $key is not set" "$DEFCONFIG"; then
-              sed -i "s|^# $key is not set|$key=$value|g" "$DEFCONFIG"
-            else
-              echo "$key=$value" >> "$DEFCONFIG"
-            fi
-          }
-          apply_optional() {
-            local patch_file="$1" marker_file="$2" marker_pattern="$3" label="$4"
-            if patch -p1 --dry-run --forward < "$patch_file" >/dev/null 2>&1; then
-              patch -p1 --no-backup-if-mismatch < "$patch_file"
-              echo "$label applied"
-            elif grep -q "$marker_pattern" "$marker_file" 2>/dev/null; then
-              echo "$label already applied"
-            else
-              adios_fail "$label patch failed"
-            fi
-          }
 
-          ADIOS_PATCH="$GITHUB_WORKSPACE/patches/adios-4.0.0-rc1-6.12.patch"
-          IO_PATCH="$GITHUB_WORKSPACE/patches/io-sched-defaults-6.12.patch"
-          [ -f "$ADIOS_PATCH" ] || adios_fail "ADIOS patch not found"
-          [ -f "$IO_PATCH" ] || adios_fail "I/O defaults patch not found"
-
-          apply_optional "$ADIOS_PATCH" block/Kconfig.iosched '^config MQ_IOSCHED_ADIOS' "ADIOS 4.0.0-rc1"
+          apply_patch_once "$GITHUB_WORKSPACE/patches/adios-4.0.0-rc1-6.12.patch" \
+            block/Kconfig.iosched '^config MQ_IOSCHED_ADIOS' "ADIOS 4.0.0-rc1"
           [ -f block/adios.c ] || adios_fail "ADIOS source missing"
-          apply_optional "$IO_PATCH" block/elevator.c 'elevator_find_get("bfq")' "BFQ/mq-deadline defaults"
+          apply_patch_once "$GITHUB_WORKSPACE/patches/io-sched-defaults-6.12.patch" \
+            block/elevator.c 'elevator_find_get\("bfq"\)' "BFQ/mq-deadline defaults"
 
           for cfg in MQ_IOSCHED_ADIOS IOSCHED_BFQ MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER; do
-            set_config "CONFIG_$cfg" y
+            kconfig_set "CONFIG_$cfg" y
           done
           if [ "${{ inputs.use_adios_default }}" = "true" ]; then
-            set_config CONFIG_MQ_IOSCHED_DEFAULT_ADIOS y
+            kconfig_set CONFIG_MQ_IOSCHED_DEFAULT_ADIOS y
             grep -q '^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$' "$DEFCONFIG" || adios_fail "CONFIG_MQ_IOSCHED_DEFAULT_ADIOS missing"
           elif grep -q '^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$' "$DEFCONFIG"; then
-            sed -i 's|^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$|# CONFIG_MQ_IOSCHED_DEFAULT_ADIOS is not set|' "$DEFCONFIG"
+            kconfig_unset CONFIG_MQ_IOSCHED_DEFAULT_ADIOS
           fi
           for cfg in MQ_IOSCHED_ADIOS IOSCHED_BFQ MQ_IOSCHED_DEADLINE; do
             grep -q "^CONFIG_$cfg=y$" "$DEFCONFIG" || adios_fail "CONFIG_$cfg missing"
@@ -1218,18 +1102,11 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           lifo_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/lifo-accept-6.12.patch"
-          [ -f "$PATCH_FILE" ] || lifo_fail "LIFO accept patch not found"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q 'prepare_to_wait_exclusive_lifo' include/linux/wait.h 2>/dev/null; then
-            echo "LIFO accept already applied"
-          else
-            lifo_fail "LIFO accept patch failed"
-          fi
-
+          apply_patch_once "$GITHUB_WORKSPACE/patches/lifo-accept-6.12.patch" \
+            include/linux/wait.h 'prepare_to_wait_exclusive_lifo' "LIFO accept"
           grep -q 'prepare_to_wait_exclusive_lifo' kernel/sched/wait.c || lifo_fail "LIFO wait helper missing"
           grep -q 'prepare_to_wait_exclusive_lifo(sk_sleep(sk)' net/ipv4/inet_connection_sock.c \
             || lifo_fail "LIFO accept is not wired into inet_connection_sock.c"
@@ -1240,18 +1117,11 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           thp_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/thp-shmem-advise-6.12.patch"
-          [ -f "$PATCH_FILE" ] || thp_fail "THP ADVISE patch not found"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q 'shmem_huge __read_mostly = SHMEM_HUGE_ADVISE' mm/shmem.c 2>/dev/null; then
-            echo "THP ADVISE already applied"
-          else
-            thp_fail "THP ADVISE patch failed"
-          fi
-
+          apply_patch_once "$GITHUB_WORKSPACE/patches/thp-shmem-advise-6.12.patch" \
+            mm/shmem.c 'shmem_huge __read_mostly = SHMEM_HUGE_ADVISE' "THP ADVISE"
           grep -q 'shmem_huge __read_mostly = SHMEM_HUGE_ADVISE' mm/shmem.c \
             || thp_fail "shmem_huge default was not changed"
           grep -q 'ctx->huge = shmem_huge' mm/shmem.c \
@@ -1263,27 +1133,13 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           ll_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/low-latency-tweaks-6.12.patch"
-          VM_SCHED_PATCH="$GITHUB_WORKSPACE/patches/vm-sched-low-latency-6.12.patch"
-          [ -f "$PATCH_FILE" ] || ll_fail "Low-latency tweaks patch not found"
-          [ -f "$VM_SCHED_PATCH" ] || ll_fail "VM/sched low-latency patch not found"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q 'evdev_reclaim_client' drivers/input/evdev.c 2>/dev/null; then
-            echo "Low-latency tweaks already applied"
-          else
-            ll_fail "Low-latency tweaks patch failed"
-          fi
-
-          if patch -p1 --dry-run --forward < "$VM_SCHED_PATCH" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$VM_SCHED_PATCH"
-          elif grep -q 'lru_gen_min_ttl __read_mostly = HZ;' mm/vmscan.c 2>/dev/null; then
-            echo "VM/sched low-latency patch already applied"
-          else
-            ll_fail "VM/sched low-latency patch failed"
-          fi
+          apply_patch_once "$GITHUB_WORKSPACE/patches/low-latency-tweaks-6.12.patch" \
+            drivers/input/evdev.c 'evdev_reclaim_client' "Low-latency tweaks"
+          apply_patch_once "$GITHUB_WORKSPACE/patches/vm-sched-low-latency-6.12.patch" \
+            mm/vmscan.c 'lru_gen_min_ttl __read_mostly = HZ;' "VM/sched low-latency"
 
           grep -q 'page_cluster = 0;' mm/swap.c || ll_fail "page_cluster=0 missing"
           grep -q 'evdev_reclaim_client' drivers/input/evdev.c || ll_fail "evdev RCU reclaim missing"
@@ -1299,18 +1155,11 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           zstd_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/zstd-1.5.6-6.12.patch"
-          [ -f "$PATCH_FILE" ] || zstd_fail "zstd 1.5.6 patch not found"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q 'ZSTD_VERSION_RELEASE  6' include/linux/zstd_lib.h 2>/dev/null; then
-            echo "lib/zstd 1.5.6 already applied"
-          else
-            zstd_fail "lib/zstd 1.5.6 patch failed"
-          fi
-
+          apply_patch_once "$GITHUB_WORKSPACE/patches/zstd-1.5.6-6.12.patch" \
+            include/linux/zstd_lib.h 'ZSTD_VERSION_RELEASE  6' "lib/zstd 1.5.6"
           grep -q 'ZSTD_VERSION_RELEASE  6' include/linux/zstd_lib.h \
             || zstd_fail "lib/zstd 1.5.6 version check failed"
           echo "lib/zstd updated to 1.5.6"
@@ -1320,11 +1169,8 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
-          if grep -q '^CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y$' "$DEFCONFIG"; then
-            sed -i 's|^CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y$|# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set|' "$DEFCONFIG"
-          elif ! grep -q '^# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set$' "$DEFCONFIG"; then
-            echo '# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set' >> "$DEFCONFIG"
-          fi
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
+          kconfig_unset CONFIG_INIT_ON_ALLOC_DEFAULT_ON
           grep -q '^# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set$' "$DEFCONFIG" \
             || { echo "::error::Failed to disable CONFIG_INIT_ON_ALLOC_DEFAULT_ON"; exit 1; }
           echo "Note (reduced security): CONFIG_INIT_ON_ALLOC_DEFAULT_ON is disabled (newly allocated heap pages/objects are no longer zero-initialized by default)"
@@ -1335,18 +1181,11 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           mit_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/cpu-mitigations-off-6.12.patch"
-          [ -f "$PATCH_FILE" ] || mit_fail "CPU mitigations patch not found"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q 'cpu_mitigations __ro_after_init = CPU_MITIGATIONS_OFF;' kernel/cpu.c 2>/dev/null; then
-            echo "CPU mitigations bypass already applied"
-          else
-            mit_fail "CPU mitigations patch failed"
-          fi
-
+          apply_patch_once "$GITHUB_WORKSPACE/patches/cpu-mitigations-off-6.12.patch" \
+            kernel/cpu.c 'cpu_mitigations __ro_after_init = CPU_MITIGATIONS_OFF;' "CPU mitigations bypass"
           grep -q 'cpu_mitigations __ro_after_init = CPU_MITIGATIONS_OFF;' kernel/cpu.c \
             || mit_fail "cpu_mitigations default was not changed"
           awk '
@@ -1363,41 +1202,16 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           mh_fail() { echo "::error::$1"; exit 1; }
-          set_config() {
-            local key="$1" value="$2"
-            if grep -q "^$key=" "$DEFCONFIG"; then
-              sed -i "s|^$key=.*|$key=$value|g" "$DEFCONFIG"
-            elif grep -q "^# $key is not set" "$DEFCONFIG"; then
-              sed -i "s|^# $key is not set|$key=$value|g" "$DEFCONFIG"
-            else
-              echo "$key=$value" >> "$DEFCONFIG"
-            fi
-          }
-          unset_config() {
-            local key="$1"
-            if grep -q "^$key=" "$DEFCONFIG"; then
-              sed -i "s|^$key=.*|# $key is not set|g" "$DEFCONFIG"
-            elif ! grep -q "^# $key is not set$" "$DEFCONFIG"; then
-              echo "# $key is not set" >> "$DEFCONFIG"
-            fi
-          }
 
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/mem-hardening-bypass-6.12.patch"
-          [ -f "$PATCH_FILE" ] || mh_fail "Memory hardening bypass patch not found"
+          apply_patch_once "$GITHUB_WORKSPACE/patches/mem-hardening-bypass-6.12.patch" \
+            mm/usercopy.c 'static bool enable_checks __initdata = false;' "Memory hardening bypass"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q 'static bool enable_checks __initdata = false;' mm/usercopy.c 2>/dev/null; then
-            echo "Memory hardening bypass patch already applied"
-          else
-            mh_fail "Memory hardening bypass patch failed"
-          fi
-
-          set_config CONFIG_INIT_STACK_NONE y
-          unset_config CONFIG_INIT_STACK_ALL_ZERO
-          set_config CONFIG_KFENCE_SAMPLE_INTERVAL 0
-          set_config CONFIG_SLAB_MERGE_DEFAULT y
+          kconfig_set CONFIG_INIT_STACK_NONE y
+          kconfig_unset CONFIG_INIT_STACK_ALL_ZERO
+          kconfig_set CONFIG_KFENCE_SAMPLE_INTERVAL 0
+          kconfig_set CONFIG_SLAB_MERGE_DEFAULT y
 
           grep -q 'static bool enable_checks __initdata = false;' mm/usercopy.c \
             || mh_fail "hardened_usercopy default bypass missing"
@@ -1419,18 +1233,11 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           cpu_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/cpu-opt-mt6789-6.12.patch"
-          [ -f "$PATCH_FILE" ] || cpu_fail "MT6789 CPU optimization patch not found"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q -- '-march=armv8.2-a+lse+crc+rcpc' arch/arm64/Makefile 2>/dev/null; then
-            echo "MT6789 CPU optimization already applied"
-          else
-            cpu_fail "MT6789 CPU optimization patch failed"
-          fi
-
+          apply_patch_once "$GITHUB_WORKSPACE/patches/cpu-opt-mt6789-6.12.patch" \
+            arch/arm64/Makefile '-march=armv8\.2-a\+lse\+crc\+rcpc' "MT6789 CPU optimization"
           grep -q -- '-march=armv8.2-a+lse+crc+rcpc' arch/arm64/Makefile \
             || cpu_fail "ARMv8.2-A -march flag missing"
           grep -q -- '-mtune=cortex-a76' arch/arm64/Makefile \
@@ -1442,18 +1249,11 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           mthp_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/mthp-64k-default-6.12.patch"
-          [ -f "$PATCH_FILE" ] || mthp_fail "64 KB mTHP patch not found"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -q 'huge_anon_orders_always = BIT(16 - PAGE_SHIFT);' mm/huge_memory.c 2>/dev/null; then
-            echo "64 KB mTHP default already applied"
-          else
-            mthp_fail "64 KB mTHP patch failed"
-          fi
-
+          apply_patch_once "$GITHUB_WORKSPACE/patches/mthp-64k-default-6.12.patch" \
+            mm/huge_memory.c 'huge_anon_orders_always = BIT\(16 - PAGE_SHIFT\);' "64 KB mTHP"
           grep -q 'huge_anon_orders_always = BIT(16 - PAGE_SHIFT);' mm/huge_memory.c \
             || mthp_fail "64 KB mTHP default missing"
           echo "64 KB anonymous mTHP default enabled"
@@ -1463,18 +1263,11 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           teo_fail() { echo "::error::$1"; exit 1; }
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/cpuidle-teo-default-6.12.patch"
-          [ -f "$PATCH_FILE" ] || teo_fail "TEO cpuidle patch not found"
 
-          if patch -p1 --dry-run --forward < "$PATCH_FILE" >/dev/null 2>&1; then
-            patch -p1 --no-backup-if-mismatch < "$PATCH_FILE"
-          elif grep -Eq '^[[:space:]]*\.rating =[[:space:]]*21,' drivers/cpuidle/governors/teo.c 2>/dev/null; then
-            echo "TEO cpuidle default already applied"
-          else
-            teo_fail "TEO cpuidle patch failed"
-          fi
-
+          apply_patch_once "$GITHUB_WORKSPACE/patches/cpuidle-teo-default-6.12.patch" \
+            drivers/cpuidle/governors/teo.c '^[[:space:]]*\.rating =[[:space:]]*21,' "TEO cpuidle"
           grep -Eq '^[[:space:]]*\.rating =[[:space:]]*21,' drivers/cpuidle/governors/teo.c \
             || teo_fail "TEO cpuidle rating bump missing"
           echo "TEO set as default CPU idle governor"
@@ -1506,13 +1299,8 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
           set -euo pipefail
-          if grep -q '^CONFIG_HZ_1000=y$' "$DEFCONFIG"; then
-            echo "CONFIG_HZ_1000=y already present"
-          elif grep -q '^# CONFIG_HZ_1000 is not set$' "$DEFCONFIG"; then
-            sed -i 's/^# CONFIG_HZ_1000 is not set$/CONFIG_HZ_1000=y/' "$DEFCONFIG"
-          else
-            echo 'CONFIG_HZ_1000=y' >> "$DEFCONFIG"
-          fi
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
+          kconfig_set CONFIG_HZ_1000 y
           grep -q '^CONFIG_HZ_1000=y$' "$DEFCONFIG" || { echo "::error::CONFIG_HZ_1000 was not written"; exit 1; }
 
       - name: Add SUSFS configuration
@@ -1964,19 +1752,17 @@ jobs:
         if: inputs.artifact_upload_mode == 'All artifacts'
         working-directory: bootimgs
         run: |
+          set -euo pipefail
           gzip -n -c -9 ./Image > ./Image.gz
 
-          $MKBOOTIMG --header_version 4 --kernel Image --output boot.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot.img --algorithm SHA256_RSA2048 --key "$BOOT_SIGN_KEY_PATH"
-          cp ./boot.img "../Bernkastel-android16-6.12.38-2025-09-boot.img"
-
-          $MKBOOTIMG --header_version 4 --kernel Image.gz --output boot-gz.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-gz.img --algorithm SHA256_RSA2048 --key "$BOOT_SIGN_KEY_PATH"
-          cp ./boot-gz.img "../Bernkastel-android16-6.12.38-2025-09-boot-gz.img"
-
-          $MKBOOTIMG --header_version 4 --kernel Image.lz4 --output boot-lz4.img
-          $AVBTOOL add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) --image boot-lz4.img --algorithm SHA256_RSA2048 --key "$BOOT_SIGN_KEY_PATH"
-          cp ./boot-lz4.img "../Bernkastel-android16-6.12.38-2025-09-boot-lz4.img"
+          for pair in "Image:boot.img" "Image.gz:boot-gz.img" "Image.lz4:boot-lz4.img"; do
+            kernel_img="${pair%%:*}"
+            boot_img="${pair#*:}"
+            "$MKBOOTIMG" --header_version 4 --kernel "$kernel_img" --output "$boot_img"
+            "$AVBTOOL" add_hash_footer --partition_name boot --partition_size $((64 * 1024 * 1024)) \
+              --image "$boot_img" --algorithm SHA256_RSA2048 --key "$BOOT_SIGN_KEY_PATH"
+            cp "./$boot_img" "../Bernkastel-android16-6.12.38-2025-09-${boot_img}"
+          done
 
       - name: Collect patch rejects
         if: always()
