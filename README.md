@@ -37,20 +37,14 @@ Everything runs from [`.github/workflows/build.yml`](.github/workflows/build.yml
 2. Adjust toggles if needed (defaults enable the full patch stack):
    - `version`: local version suffix (default `-Bernkastel`; empty generates a standard GKI suffix).
    - `build_time`: optional UTC timestamp (e.g. `Tue Dec 1 08:10:00 UTC 2026`).
-   - `artifact_upload_mode`: `AnyKernel3 only` (default) or `All artifacts` (adds AVB-signed `boot.img`, `boot-gz.img`, `boot-lz4.img`).
-   - `publish_release`: set `true` to also publish the zip, manager APK, NoMount zip, and boot images to [Releases](https://github.com/Arushingu/Bernkastel/releases) (default `false`).
+   - `publish_release`: set `true` to also publish the AnyKernel3 zip, manager APK, and NoMount zip to [Releases](https://github.com/Arushingu/Bernkastel/releases) (default `false`).
    - Feature toggles: `enable_susfs`, `use_bbg`, `use_net_enhance`, `use_perf_tuning`, `use_bore`, `use_adios`, `use_adios_default`, `use_lifo_accept`, `use_thp_advise`, `use_low_latency_tweaks`, `use_zstd_update`, `disable_init_on_alloc`, `disable_cpu_mitigations`, `disable_mem_hardening`, `use_mt6789_cpu_opt`, `use_mthp_64k`, `use_teo_cpuidle`, `use_droidspaces`, `use_ntsync`, `use_nomount`, `cve_2026_43499_patch`.
 
 ## Flashing
 
 Make sure your device actually runs GKI `6.12.38` (`2025-09` SPL) and that you have a stock `boot` backup ready.
 
-- **AnyKernel3 zip:** Flash `Bernkastel-SukiSU-<ver>-6.12.38-AnyKernel3.zip` in a custom recovery or kernel flasher, reboot, then install the matching SukiSU-Nova manager APK.
-- **Boot image (`All artifacts` mode):** Flash the image matching your device's kernel compression format:
-  ```sh
-  fastboot flash boot Bernkastel-android16-6.12.38-2025-09-boot.img
-  fastboot reboot
-  ```
+Flash `Bernkastel-SukiSU-<ver>-6.12.38-AnyKernel3.zip` in a custom recovery or kernel flasher, reboot, then install the matching SukiSU-Nova manager APK. AnyKernel3 repacks the device's existing `boot` image so ramdisk and vendor metadata stay intact.
 
 ## Credits
 
