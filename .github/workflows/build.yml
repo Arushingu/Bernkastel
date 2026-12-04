@@ -7,16 +7,6 @@ permissions:
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Kernel local version (default: -Bernkastel)"
-        required: false
-        type: string
-        default: "-Bernkastel"
-      build_time:
-        description: "Custom build time in UTC, e.g. Tue Dec 1 08:10:00 UTC 2026 (empty = now)"
-        required: false
-        type: string
-        default: ""
       publish_release:
         description: "Publish build outputs to GitHub Releases"
         required: false
@@ -335,7 +325,7 @@ jobs:
           echo "NoMount       : ${{ inputs.use_nomount }}"
           echo "Extra drivers : ${{ inputs.use_extra_drivers }}"
           echo "CVE fix       : ${{ inputs.cve_2026_43499_patch }}"
-          echo "Kernel version: ${{ inputs.version }}"
+          echo "Kernel version: -Bernkastel-g${GITHUB_SHA:0:7}"
           echo "GitHub Release: ${{ inputs.publish_release }}"
           echo "========================================"
 
@@ -1352,8 +1342,6 @@ jobs:
 
       - name: Configure kernel name
         working-directory: ${{ env.KERNEL_ROOT }}
-        env:
-          VERSION_INPUT_RAW: ${{ inputs.version }}
         run: |
           set -euo pipefail
           sed -i '/^[[:space:]]*"protected_exports_list"[[:space:]]*:[[:space:]]*"android\/abi_gki_protected_exports_aarch64",$/d' ./common/BUILD.bazel
@@ -1362,45 +1350,17 @@ jobs:
           rm -rf ./common/android/abi_gki_protected_exports_*
           sed -i "/stable_scmversion_cmd/s/-maybe-dirty//g" ./build/kernel/kleaf/impl/stamp.bzl
 
-          VERSION_INPUT=$(printf '%s' "$VERSION_INPUT_RAW" | tr -d '[:space:]')
-          if [ -n "$VERSION_INPUT" ]; then
-            CLEAN_VERSION=$(printf '%s' "$VERSION_INPUT" | sed -E 's/^[0-9]+\.[0-9]+\.[0-9]+//')
-            CLEAN_VERSION="$CLEAN_VERSION" perl -i -0777 -pe 's/(.*)echo "\$\{KERNELVERSION\}\$\{file_localversion\}\$\{config_localversion\}\$\{LOCALVERSION\}\$\{scm_version\}"/$1echo "\$\{KERNELVERSION\}$ENV{CLEAN_VERSION}"/s' ./common/scripts/setlocalversion 2>/dev/null || true
-            sed -i "\$s|echo \"\$res\"|echo \"${CLEAN_VERSION}\"|" ./common/scripts/setlocalversion 2>/dev/null || true
-            sed -i '/^CONFIG_LOCALVERSION=/ s/="\([^"]*\)"/="'"$CLEAN_VERSION"'"/' ./common/arch/arm64/configs/gki_defconfig
-          else
-            cd ./common
-            BID="ab$((RANDOM % 90000000 + 10000000))"
-            GHASH=$(git rev-parse --verify HEAD | cut -c1-13)
-            SUFFIX="-android16-5-g${GHASH}-${BID}"
-            SUFFIX="$SUFFIX" perl -i -0777 -pe 's/(.*)echo "\$\{KERNELVERSION\}\$\{file_localversion\}\$\{config_localversion\}\$\{LOCALVERSION\}\$\{scm_version\}"/$1echo "\$\{KERNELVERSION\}$ENV{SUFFIX}\$\{config_localversion\}"/s' ./scripts/setlocalversion 2>/dev/null || true
-          fi
+          CLEAN_VERSION="-Bernkastel-g${GITHUB_SHA:0:7}"
+          echo "Kernel localversion: $CLEAN_VERSION"
+          CLEAN_VERSION="$CLEAN_VERSION" perl -i -0777 -pe 's/(.*)echo "\$\{KERNELVERSION\}\$\{file_localversion\}\$\{config_localversion\}\$\{LOCALVERSION\}\$\{scm_version\}"/$1echo "\$\{KERNELVERSION\}$ENV{CLEAN_VERSION}"/s' ./common/scripts/setlocalversion 2>/dev/null || true
+          sed -i "\$s|echo \"\$res\"|echo \"${CLEAN_VERSION}\"|" ./common/scripts/setlocalversion 2>/dev/null || true
+          sed -i '/^CONFIG_LOCALVERSION=/ s/="\([^"]*\)"/="'"$CLEAN_VERSION"'"/' ./common/arch/arm64/configs/gki_defconfig
 
-      - name: Set custom build time
+      - name: Set build time
         shell: bash
-        env:
-          INPUT_TIME: ${{ inputs.build_time }}
         run: |
           set -euo pipefail
-          if [[ -n "$INPUT_TIME" && "$INPUT_TIME" != "N" && "$INPUT_TIME" != "n" ]]; then
-            INPUT_TIME="$(printf '%s' "$INPUT_TIME" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/[[:space:]][[:space:]]*/ /g')"
-            TIME_REGEX='^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( ?[1-9]|0[1-9]|[12][0-9]|3[01]) ([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9] UTC [0-9]{4}$'
-            [[ "$INPUT_TIME" =~ $TIME_REGEX ]] || {
-              echo "::error title=Invalid build time::Use a format like Tue Dec 1 08:10:00 UTC 2026"
-              exit 1
-            }
-            NORMALIZED_TIME="$(LC_ALL=C TZ=UTC date -u -d "$INPUT_TIME" +'%a %b %e %T UTC %Y' 2>/dev/null || true)"
-            [[ -n "$NORMALIZED_TIME" ]] || { echo "::error::Invalid build time"; exit 1; }
-            TYPED_WD="${INPUT_TIME%% *}"
-            REAL_WD="$(LC_ALL=C TZ=UTC date -u -d "${INPUT_TIME#* }" +%a 2>/dev/null || true)"
-            [[ -n "$REAL_WD" && "$TYPED_WD" = "$REAL_WD" ]] || {
-              echo "::error title=Weekday mismatch::The weekday does not match the date"
-              exit 1
-            }
-            DATESTR="$NORMALIZED_TIME"
-          else
-            DATESTR="$(date -u +'%a %b %d %T UTC %Y')"
-          fi
+          DATESTR="$(LC_ALL=C date -u +'%a %b %e %T UTC %Y')"
 
           echo "Build time: $DATESTR"
           echo "KBUILD_BUILD_TIMESTAMP=$DATESTR" >> "$GITHUB_ENV"
@@ -1518,6 +1478,7 @@ jobs:
           }
 
           require CONFIG_KALLSYMS_ALL y
+          require CONFIG_LOCALVERSION "\"-Bernkastel-g${GITHUB_SHA:0:7}\""
           require CONFIG_TMPFS_XATTR y
           require CONFIG_TMPFS_POSIX_ACL y
           require CONFIG_BPF_SYSCALL y
