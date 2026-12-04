@@ -9,6 +9,7 @@ matching workflow inputs. They are only applied to
 | --- | --- | --- |
 | `bore-7.0.1r2-gki-6.12.patch` | BORE 7.0.1r2 (testing) by Masahito S ([firelzrd/bore-scheduler](https://github.com/firelzrd/bore-scheduler), commit `8e1b3d4081e4667513bed5888534295f79d89add`), rebased onto the GKI 6.12.38 KMI-preserving patch | `71b50df778809c00dcfb519f8180c55232ad189ebf1c5add52348a2701305f31` |
 | `adios-4.0.0-rc1-6.12.patch` | ADIOS 4.0.0-rc1 (testing) by Masahito S ([firelzrd/adios](https://github.com/firelzrd/adios), commit `8e7feddde8a3bc5206f6592eaa16908be59bed68`) | `c72116060d45c17fcf187c312f6f65611821a72726835a7afe4daf30f0d6e134` |
+| `adios-disable-wbt-6.12.patch` | Local companion patch for `block/adios.c`: sets `ELEVATOR_FLAG_DISABLE_WBT` and toggles `wbt_disable_default()`/`wbt_enable_default()` on attach/detach (matching BFQ) so GKI `blk-wbt` does not double-throttle writes under ADIOS | `d8f379df8ac70ffbdc3509067def1963e7db70b5fb6e5afb27674d37ba1f3b85` |
 | `io-sched-defaults-6.12.patch` | Adapted from CachyOS commit `9797ab73854b6019085cd43706cf985ad7cd8b36` (`CACHY: Use BFQ for SQ devices and mq-deadline for MQ devices`) | `a557cbf4172014f396f7a660aa2547a052700ddf2c1417a93e9c2a945b340f2b` |
 | `lifo-accept-6.12.patch` | Arjan van de Ven's `do accept() in LIFO order for cache efficiency` patch from [clearlinux-pkgs/linux-current](https://github.com/clearlinux-pkgs/linux-current) | `214e27301bd9e9ab24ae4da5bebe405fa25ca5f77c764e0d1dce92571c53cd5e` |
 | `thp-shmem-advise-6.12.patch` | Local one-line default change plus tmpfs inheritance, based on the 6.12 `mm/shmem.c` policy | `ad5d876edd34d598e9159e340e0fb40cd2091881b7e6fe3da7a5e1b25deedbb8` |
@@ -20,8 +21,9 @@ matching workflow inputs. They are only applied to
 | `mthp-64k-default-6.12.patch` | Local `mm/huge_memory.c` default enabling 64 KB anonymous mTHP (`always`) on 4 KB-page ARM64 (`ARM64_CONTPTE`) while keeping 2 MB THP on `inherit` (`madvise`) | `165c09599b7e101cc7a35c59ac02a16f79b6b94e52d7e6d58dc92d442fea54a8` |
 | `cpuidle-teo-default-6.12.patch` | Local `drivers/cpuidle/governors/teo.c` rating bump (`19` -> `21`) so TEO is selected over `menu` (`20`) by default | `67d4f2df3d3f3a0cc19a5e0ba111953f15962262994e41ae0e5087f7863d6b2c` |
 | `bbrv3-gki-6.12.patch` | KMI-preserving Google BBRv3 (`bbr3`) port adapted from [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS) (`feat/bbrv3`, commit `dd16d6fdbb1f`) with `GFP_ATOMIC` init, OOM NULL guards, `resolve_btfids` kfunc deduplication, and `CONFIG_DEFAULT_BBR3` Kconfig support | `465fa05efaa7eb08b8cba80052e52edd2a9791b48538f7fde4dfa1b132e6f1f4` |
-| `tcp-low-latency-6.12.patch` | Local `net/ipv4/tcp_ipv4.c` defaults: `tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, and `tcp_fastopen=3` | `3c8e6169f5abe0d571c6cad9660e52bab2047584163f46398c04edf9020e6a1d` |
-| `vm-sched-low-latency-6.12.patch` | Local KMI-safe VM and scheduler defaults: THP `defrag=defer+madvise`, MGLRU `lru_gen_min_ttl=HZ` (1000 ms), `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, and `sysctl_sched_migration_cost=300us` | `8b92710133c137a7da9226e706b11a8905081e3ddf47b797b424351651b05d74` |
+| `tcp-low-latency-6.12.patch` | Local `net/ipv4/tcp_ipv4.c` and `net/core/hotdata.c` defaults: `tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, and `netdev_max_backlog=4096` | `acaae2261b5b66262aac904e77afb9f86db465a837dd709c91dbb7faf6fec642` |
+| `vm-sched-low-latency-6.12.patch` | Local KMI-safe VM, VFS, and scheduler defaults: THP `defrag=defer+madvise`, MGLRU `lru_gen_min_ttl=HZ` (1000 ms), `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, and `sysctl_sched_migration_cost=300us` | `60122c8bb162bd2d17256d47d13a19b20afc881c02716b49fd2521e60eb59b83` |
+| `arm64-crc32-pmull-6.12.patch` | Backport of Linux 6.13's 4-way interleaved ARM64 PMULL CRC-32/CRC-32C implementation by Ard Biesheuvel (`arch/arm64/lib/crc32.S`, `crc32-glue.c`, `Makefile`) with 6.12 early-boot FPSIMD guards | `f4141c6b5de1a530b7bb3358070ed6845515a281513bef565a2e4b0fe5918be9` |
 
 ## Notes
 
@@ -85,3 +87,12 @@ matching workflow inputs. They are only applied to
 - `tcp-low-latency-6.12.patch` and `vm-sched-low-latency-6.12.patch` only
   change internal sysctl/flag initializers (zero KMI impact); all values
   remain adjustable at runtime via `sysctl` or `/sys/kernel/mm/`.
+- `adios-disable-wbt-6.12.patch` mirrors `block/bfq-iosched.c` so default
+  writeback throttling (`wbt_lat_usec`) turns off automatically while ADIOS
+  is attached and re-enables if a block device switches back to `none` or
+  `mq-deadline`.
+- `arm64-crc32-pmull-6.12.patch` keeps the exact exported `crc32_le`,
+  `__crc32c_le`, and `crc32_be` symbols in `lib/crc32.c` untouched and
+  dispatches to the 4-way PMULL path only when `len >= 1024`,
+  `system_capabilities_finalized()`, `system_supports_fpsimd()`,
+  `cpu_have_named_feature(PMULL)`, and `crypto_simd_usable()` all hold.
