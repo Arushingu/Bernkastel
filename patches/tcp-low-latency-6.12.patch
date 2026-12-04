@@ -1,14 +1,17 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] net: ipv4: apply KMI-safe TCP low-latency defaults
+Subject: [PATCH] net: apply KMI-safe TCP and core backlog low-latency defaults
 
-Adjust three per-netns TCP sysctl defaults in net/ipv4/tcp_ipv4.c for
-lower interactive network latency without touching any struct layout or
-GKI KMI symbol:
+Adjust three per-netns TCP sysctl defaults in net/ipv4/tcp_ipv4.c and
+the core receive backlog limit in net/core/hotdata.c for lower
+interactive network latency without touching any struct layout or GKI
+KMI symbol:
 
 - sysctl_tcp_notsent_lowat = 16384 (bound unsent socket bufferbloat)
 - sysctl_tcp_slow_start_after_idle = 0 (preserve cwnd across brief idle
   pauses)
 - sysctl_tcp_fastopen = TFO_CLIENT_ENABLE | TFO_SERVER_ENABLE (3)
+- net_hotdata.max_backlog = 4096 (reduce packet drops on Wi-Fi/5G
+  receive bursts)
 
 --- a/net/ipv4/tcp_ipv4.c
 +++ b/net/ipv4/tcp_ipv4.c
@@ -39,3 +42,14 @@ GKI KMI symbol:
  	net->ipv4.sysctl_tcp_fastopen_blackhole_timeout = 0;
  	atomic_set(&net->ipv4.tfo_active_disable_times, 0);
  
+--- a/net/core/hotdata.c
++++ b/net/core/hotdata.c
+@@ -15,7 +15,7 @@ struct net_hotdata net_hotdata __cacheline_aligned = {
+ 	.netdev_budget_usecs = 2 * USEC_PER_SEC / HZ,
+ 
+ 	.tstamp_prequeue = 1,
+-	.max_backlog = 1000,
++	.max_backlog = 4096,
+ 	.dev_tx_weight = 64,
+ 	.dev_rx_weight = 64,
+ 	.sysctl_max_skb_frags = MAX_SKB_FRAGS,

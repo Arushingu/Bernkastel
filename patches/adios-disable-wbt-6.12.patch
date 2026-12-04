@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] block/adios: disable default blk-wbt while ADIOS is attached
+
+ADIOS already enforces read/write latency isolation via its latency
+window and read priority weights. When CONFIG_BLK_WBT=y is enabled in
+GKI 6.12, leaving default writeback throttling active on top of ADIOS
+double-throttles buffered writes.
+
+Follow block/bfq-iosched.c: set ELEVATOR_FLAG_DISABLE_WBT and call
+wbt_disable_default() in adios_init_sched(), and restore default WBT
+when switching away from ADIOS in adios_exit_sched(). Zero KMI impact,
+and WBT remains manually configurable through sysfs wbt_lat_usec.
+
+--- a/block/adios.c
++++ b/block/adios.c
+@@ -60,6 +60,7 @@
+ #include "blk-cgroup.h"
+ #include "blk-mq.h"
+ #include "blk-mq-sched.h"
++#include "blk-wbt.h"
+ 
+ #define ADIOS_VERSION "4.0.0-rc1"
+ 
+@@ -1438,6 +1439,9 @@
+ 
+ 	/* One dispatcher for the whole queue, not one per hardware queue. */
+ 	blk_queue_flag_set(QUEUE_FLAG_SQ_SCHED, q);
++	set_bit(ELEVATOR_FLAG_DISABLE_WBT, &eq->flags);
++	if (q->disk)
++		wbt_disable_default(q->disk);
+ 	blk_stat_enable_accounting(q);
+ 
+ 	eq->elevator_data = ad;
+@@ -1465,6 +1469,9 @@
+ 	hrtimer_cancel(&ad->wait_timer);
+ 	timer_shutdown_sync(&ad->fit_timer);
+ 	blk_stat_disable_accounting(ad->q);
++	clear_bit(ELEVATOR_FLAG_DISABLE_WBT, &e->flags);
++	if (ad->q->disk)
++		wbt_enable_default(ad->q->disk);
+ 
+ 	WARN_ON_ONCE(ad->nr_queued || !list_empty(&ad->head));
+ 

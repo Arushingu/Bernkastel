@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] mm, sched: tune THP defrag, MGLRU min_ttl, writeback, and migration cost
+Subject: [PATCH] mm, fs, sched: tune THP defrag, MGLRU, writeback, VFS, and migration
 
-Apply four KMI-safe memory management and scheduler default tweaks on
-Android 16 GKI 6.12 without altering any exported struct or symbol:
+Apply five KMI-safe memory management, VFS, and scheduler default tweaks
+on Android 16 GKI 6.12 without altering any exported struct or symbol:
 
 - mm/huge_memory.c: default THP defrag to defer+madvise so 64 KB mTHP
   allocations defer compaction to kswapd instead of stalling callers
@@ -10,6 +10,8 @@ Android 16 GKI 6.12 without altering any exported struct or symbol:
   active working sets from thrashing under memory pressure
 - mm/page-writeback.c: start background writeback at 5% dirty memory
   and extend periodic kupdate interval to 10 s for smoother UFS I/O
+- fs/dcache.c: lower vfs_cache_pressure from 100 to 50 to retain dentry
+  and inode metadata in RAM longer and reduce UFS lookups
 - kernel/sched/fair.c: reduce sysctl_sched_migration_cost from 500 us
   to 300 us for snappier interactive task migration
 
@@ -66,3 +68,15 @@ Android 16 GKI 6.12 without altering any exported struct or symbol:
  
  static int __init setup_sched_thermal_decay_shift(char *str)
  {
+
+--- a/fs/dcache.c
++++ b/fs/dcache.c
+@@ -73,7 +73,7 @@
+  * If no ancestor relationship:
+  * arbitrary, since it's serialized on rename_lock
+  */
+-int sysctl_vfs_cache_pressure __read_mostly = 100;
++int sysctl_vfs_cache_pressure __read_mostly = 50;
+ EXPORT_SYMBOL_GPL(sysctl_vfs_cache_pressure);
+ 
+ __cacheline_aligned_in_smp DEFINE_SEQLOCK(rename_lock);
