@@ -33,10 +33,8 @@ Details and checksums for the vendored patches live in [patches/README.md](patch
 
 Everything runs from [`.github/workflows/build.yml`](.github/workflows/build.yml) via manual trigger:
 
-1. Go to **Actions** -> **Build Bernkastel 6.12.38** -> **Run workflow**.
+1. Go to **Actions** -> **Build Bernkastel 6.12.38** -> **Run workflow** (builds automatically stamp `-Bernkastel-g<sha7>` and the current UTC build time).
 2. Adjust toggles if needed (defaults enable the full patch stack):
-   - `version`: local version suffix (default `-Bernkastel`; empty generates a standard GKI suffix).
-   - `build_time`: optional UTC timestamp (e.g. `Tue Dec 1 08:10:00 UTC 2026`).
    - `publish_release`: set `true` to also publish the AnyKernel3 zip, manager APK, and NoMount zip to [Releases](https://github.com/Arushingu/Bernkastel/releases) (default `false`).
    - Feature toggles: `enable_susfs`, `use_bbg`, `use_net_enhance`, `use_perf_tuning`, `use_bore`, `use_adios`, `use_adios_default`, `use_lifo_accept`, `use_thp_advise`, `use_low_latency_tweaks`, `use_zstd_update`, `disable_init_on_alloc`, `disable_cpu_mitigations`, `disable_mem_hardening`, `use_mt6789_cpu_opt`, `use_mthp_64k`, `use_teo_cpuidle`, `use_droidspaces`, `use_ntsync`, `use_nomount`, `use_extra_drivers`, `cve_2026_43499_patch`.
 
