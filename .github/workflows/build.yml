@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       use_net_enhance:
-        description: "Network enhancement (BBRv3 + fq default qdisc, TCP low-latency, IPSet, qdiscs, IPv6 NAT, WireGuard, CIFS)"
+        description: "Network enhancement (BBRv3 + fq, TCP/backlog low-latency, AES-CCM CE, IPSet, qdiscs, IPv6 NAT, WireGuard, CIFS)"
         required: false
         type: boolean
         default: true
@@ -48,7 +48,7 @@ on:
         type: boolean
         default: true
       use_adios:
-        description: "ADIOS 4.0.0-rc1 (testing) I/O scheduler + BFQ/mq-deadline fallback"
+        description: "ADIOS 4.0.0-rc1 (testing) I/O scheduler (auto WBT-off) + BFQ/mq-deadline fallback"
         required: false
         type: boolean
         default: true
@@ -68,7 +68,7 @@ on:
         type: boolean
         default: true
       use_low_latency_tweaks:
-        description: "KMI-safe low-latency tweaks (ZRAM page_cluster=0, compaction, THP defer+madvise, MGLRU min_ttl, writeback, migration, evdev RCU, dm-crypt)"
+        description: "KMI-safe low-latency tweaks (ARM64 CRC32 PMULL, ZRAM page_cluster=0, VFS pressure=50, MGLRU/THP/writeback, evdev RCU, dm-crypt)"
         required: false
         type: boolean
         default: true
@@ -119,6 +119,11 @@ on:
         default: true
       use_nomount:
         description: "NoMount metamodule integration"
+        required: false
+        type: boolean
+        default: true
+      use_extra_drivers:
+        description: "Extra built-in drivers (native NTFS3 + Xbox/Nintendo/Logitech/HID gamepad rumble & controllers)"
         required: false
         type: boolean
         default: true
@@ -328,6 +333,7 @@ jobs:
           echo "Droidspaces   : ${{ inputs.use_droidspaces }}"
           echo "NTSync        : ${{ inputs.use_ntsync }}"
           echo "NoMount       : ${{ inputs.use_nomount }}"
+          echo "Extra drivers : ${{ inputs.use_extra_drivers }}"
           echo "CVE fix       : ${{ inputs.cve_2026_43499_patch }}"
           echo "Kernel version: ${{ inputs.version }}"
           echo "GitHub Release: ${{ inputs.publish_release }}"
@@ -932,6 +938,7 @@ jobs:
           for cfg in CIFS NETWORK_FILESYSTEMS KEYS CIFS_XATTR CIFS_POSIX; do
             kconfig_set "CONFIG_$cfg" y
           done
+          kconfig_enable_if_defined CONFIG_CRYPTO_AES_ARM64_CE_CCM
 
           if grep -q '^CONFIG_CIFS=y$' "$DEFCONFIG"; then
             for MODULE_LIST in modules.bzl bazel/modules_private.bzl; do
@@ -964,7 +971,11 @@ jobs:
           grep -q 'sysctl_tcp_notsent_lowat = 16384;' net/ipv4/tcp_ipv4.c || net_fail "tcp_notsent_lowat default missing"
           grep -q 'sysctl_tcp_slow_start_after_idle = 0;' net/ipv4/tcp_ipv4.c || net_fail "tcp_slow_start_after_idle default missing"
           grep -q 'TFO_CLIENT_ENABLE | TFO_SERVER_ENABLE;' net/ipv4/tcp_ipv4.c || net_fail "tcp_fastopen default missing"
-          echo "Network enhancement complete (BBRv3 default + TCP low-latency)"
+          grep -q '\.max_backlog = 4096,' net/core/hotdata.c || net_fail "netdev_max_backlog=4096 default missing"
+          if kconfig_is_defined CRYPTO_AES_ARM64_CE_CCM; then
+            grep -q '^CONFIG_CRYPTO_AES_ARM64_CE_CCM=y$' "$DEFCONFIG" || net_fail "CRYPTO_AES_ARM64_CE_CCM missing"
+          fi
+          echo "Network enhancement complete (BBRv3 default + TCP/backlog low-latency + AES-CCM CE)"
 
       - name: Apply conservative performance tuning
         if: inputs.use_perf_tuning
@@ -1053,6 +1064,9 @@ jobs:
           apply_patch_once "$GITHUB_WORKSPACE/patches/adios-4.0.0-rc1-6.12.patch" \
             block/Kconfig.iosched '^config MQ_IOSCHED_ADIOS' "ADIOS 4.0.0-rc1"
           [ -f block/adios.c ] || adios_fail "ADIOS source missing"
+          apply_patch_once "$GITHUB_WORKSPACE/patches/adios-disable-wbt-6.12.patch" \
+            block/adios.c 'ELEVATOR_FLAG_DISABLE_WBT' "ADIOS WBT disable"
+          grep -q 'ELEVATOR_FLAG_DISABLE_WBT' block/adios.c || adios_fail "ADIOS WBT disable missing"
           apply_patch_once "$GITHUB_WORKSPACE/patches/io-sched-defaults-6.12.patch" \
             block/elevator.c 'elevator_find_get\("bfq"\)' "BFQ/mq-deadline defaults"
 
@@ -1113,6 +1127,8 @@ jobs:
             drivers/input/evdev.c 'evdev_reclaim_client' "Low-latency tweaks"
           apply_patch_once "$GITHUB_WORKSPACE/patches/vm-sched-low-latency-6.12.patch" \
             mm/vmscan.c 'lru_gen_min_ttl __read_mostly = HZ;' "VM/sched low-latency"
+          apply_patch_once "$GITHUB_WORKSPACE/patches/arm64-crc32-pmull-6.12.patch" \
+            arch/arm64/lib/Makefile 'crc32-glue\.o' "ARM64 CRC32 PMULL"
 
           grep -q 'page_cluster = 0;' mm/swap.c || ll_fail "page_cluster=0 missing"
           grep -q 'evdev_reclaim_client' drivers/input/evdev.c || ll_fail "evdev RCU reclaim missing"
@@ -1120,8 +1136,11 @@ jobs:
           grep -q 'TRANSPARENT_HUGEPAGE_DEFRAG_KSWAPD_OR_MADV_FLAG' mm/huge_memory.c || ll_fail "THP defer+madvise defrag missing"
           grep -q 'lru_gen_min_ttl __read_mostly = HZ;' mm/vmscan.c || ll_fail "MGLRU min_ttl_ms=1000 default missing"
           grep -q 'dirty_background_ratio = 5;' mm/page-writeback.c || ll_fail "dirty_background_ratio=5 missing"
+          grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' fs/dcache.c || ll_fail "vfs_cache_pressure=50 missing"
           grep -Eq 'sysctl_sched_migration_cost[[:space:]]*=[[:space:]]*300000UL;' kernel/sched/fair.c || ll_fail "sched_migration_cost=300us missing"
-          echo "KMI-safe low-latency and VM/sched tweaks applied"
+          [ -f arch/arm64/lib/crc32-glue.c ] || ll_fail "ARM64 CRC32 PMULL glue missing"
+          grep -q 'crc32_le_arm64_4way' arch/arm64/lib/crc32.S || ll_fail "ARM64 CRC32 PMULL assembly missing"
+          echo "KMI-safe low-latency, VM/VFS/sched, and ARM64 CRC32 PMULL tweaks applied"
 
       - name: Update lib/zstd to 1.5.6
         if: inputs.use_zstd_update
@@ -1244,6 +1263,29 @@ jobs:
           grep -Eq '^[[:space:]]*\.rating =[[:space:]]*21,' drivers/cpuidle/governors/teo.c \
             || teo_fail "TEO cpuidle rating bump missing"
           echo "TEO set as default CPU idle governor"
+
+      - name: Enable extra built-in drivers
+        if: inputs.use_extra_drivers
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
+          drv_fail() { echo "::error::$1"; exit 1; }
+
+          for cfg in \
+            NTFS3_FS NTFS3_LZX_XPRESS NTFS3_FS_POSIX_ACL \
+            JOYSTICK_XPAD_FF JOYSTICK_XPAD_LEDS NINTENDO_FF \
+            HID_LOGITECH_HIDPP LOGITECH_FF LOGIRUMBLEPAD2_FF \
+            HID_BETOP_FF HID_DRAGONRISE DRAGONRISE_FF \
+            HID_GREENASIA GREENASIA_FF HID_MAYFLASH \
+            HID_ZEROPLUS ZEROPLUS_FF; do
+            kconfig_enable_if_defined "CONFIG_$cfg"
+          done
+
+          for cfg in NTFS3_FS JOYSTICK_XPAD_FF NINTENDO_FF HID_LOGITECH_HIDPP; do
+            grep -q "^CONFIG_${cfg}=y$" "$DEFCONFIG" || drv_fail "CONFIG_${cfg} missing"
+          done
+          echo "Extra built-in drivers enabled (NTFS3 + Gamepad FF/HID)"
 
       - name: Configure kernel options
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -1570,12 +1612,17 @@ jobs:
             require CONFIG_NET_SCH_DEFAULT y
             require CONFIG_DEFAULT_FQ y
             require CONFIG_DEFAULT_NET_SCH '"fq"'
+            require CONFIG_CRYPTO_AES_ARM64_CE_CCM y
             [ -f "$KERNEL_ROOT/common/net/ipv4/tcp_bbr3.c" ] || {
               echo "::error::BBRv3 source file tcp_bbr3.c is missing"
               FAIL=1
             }
             grep -q 'sysctl_tcp_slow_start_after_idle = 0;' "$KERNEL_ROOT/common/net/ipv4/tcp_ipv4.c" || {
               echo "::error::TCP low-latency patch is missing"
+              FAIL=1
+            }
+            grep -q '\.max_backlog = 4096,' "$KERNEL_ROOT/common/net/core/hotdata.c" || {
+              echo "::error::netdev_max_backlog=4096 patch is missing"
               FAIL=1
             }
           fi
@@ -1604,6 +1651,10 @@ jobs:
             fi
             require CONFIG_IOSCHED_BFQ y
             require CONFIG_MQ_IOSCHED_DEADLINE y
+            grep -q 'ELEVATOR_FLAG_DISABLE_WBT' "$KERNEL_ROOT/common/block/adios.c" || {
+              echo "::error::ADIOS WBT disable patch is missing"
+              FAIL=1
+            }
           fi
           if [ "${{ inputs.use_thp_advise }}" = "true" ]; then
             require CONFIG_TRANSPARENT_HUGEPAGE y
@@ -1645,10 +1696,26 @@ jobs:
               echo "::error::dirty writeback patch is missing"
               FAIL=1
             }
+            grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' "$KERNEL_ROOT/common/fs/dcache.c" || {
+              echo "::error::vfs_cache_pressure=50 patch is missing"
+              FAIL=1
+            }
             grep -Eq 'sysctl_sched_migration_cost[[:space:]]*=[[:space:]]*300000UL;' "$KERNEL_ROOT/common/kernel/sched/fair.c" || {
               echo "::error::sched_migration_cost patch is missing"
               FAIL=1
             }
+            if ! grep -q 'crc32-glue\.o' "$KERNEL_ROOT/common/arch/arm64/lib/Makefile" \
+              || [ ! -f "$KERNEL_ROOT/common/arch/arm64/lib/crc32-glue.c" ]; then
+              echo "::error::ARM64 CRC32 PMULL patch is missing"
+              FAIL=1
+            fi
+          fi
+          if [ "${{ inputs.use_extra_drivers }}" = "true" ]; then
+            for sym in \
+              CONFIG_NTFS3_FS CONFIG_NTFS3_LZX_XPRESS CONFIG_NTFS3_FS_POSIX_ACL \
+              CONFIG_JOYSTICK_XPAD_FF CONFIG_NINTENDO_FF CONFIG_HID_LOGITECH_HIDPP; do
+              require "$sym" y
+            done
           fi
           if [ "${{ inputs.use_zstd_update }}" = "true" ]; then
             grep -q 'ZSTD_VERSION_RELEASE  6' "$KERNEL_ROOT/common/include/linux/zstd_lib.h" || {
@@ -1853,7 +1920,7 @@ jobs:
             echo "| Low-latency / zstd 1.5.6 | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` |"
             echo "| MT6789 CPU opt / 64 KB mTHP / TEO cpuidle | \`${{ inputs.use_mt6789_cpu_opt }}\` / \`${{ inputs.use_mthp_64k }}\` / \`${{ inputs.use_teo_cpuidle }}\` |"
             echo "| Hardening off (init_alloc / CPU mitig. / mem) | \`${{ inputs.disable_init_on_alloc }}\` / \`${{ inputs.disable_cpu_mitigations }}\` / \`${{ inputs.disable_mem_hardening }}\` |"
-            echo "| BBG / Droidspaces / NTSync | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` |"
+            echo "| BBG / Droidspaces / NTSync / Extra drivers | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` / \`${{ inputs.use_extra_drivers }}\` |"
             echo "| Network (BBRv3+fq) / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo ""
             echo "### SHA256"
