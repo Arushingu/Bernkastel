@@ -1,24 +1,28 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] mm: bypass hardened usercopy and KASAN HW tags by default (KMI-safe)
+Subject: [PATCH] mm: bypass usercopy, KASAN HW tags, and SLUB freelist hardening (KMI-safe)
 
-Disabling CONFIG_HARDENED_USERCOPY or CONFIG_KASAN_HW_TAGS in defconfig
-breaks Android 16 GKI 6.12 KMI by altering struct kmem_cache and
-removing __check_object_size and kasan_flag_enabled. Instead, flip the
-runtime boot defaults to off so all KMI structs and exported symbols
-remain unchanged while static keys bypass the runtime checks:
+Disabling CONFIG_HARDENED_USERCOPY, CONFIG_KASAN_HW_TAGS, or
+CONFIG_SLAB_FREELIST_HARDENED in defconfig breaks Android 16 GKI 6.12
+KMI by altering struct kmem_cache or removing exported symbols. Instead,
+keep all Kconfig options and KMI structs intact while bypassing the hot-
+path checks:
 
 - mm/usercopy.c: set enable_checks = false (activates bypass_usercopy_checks
   static branch; re-enableable with hardened_usercopy=on)
 - mm/kasan/hw_tags.c: set kasan_arg = KASAN_ARG_OFF (keeps kasan_flag_enabled
   disabled on MTE-capable SoCs and is a no-op without MTE; re-enableable
   with kasan=on)
+- mm/slub.c: bypass freelist pointer XOR/swab obfuscation, double-free
+  BUG_ON, and cache_from_obj() virt_to_cache() checks in private helpers
+  while leaving struct kmem_cache::random intact for GKI KMI
 
-SECURITY WARNING: Disabling hardened usercopy and KASAN HW tags removes
-runtime memory-safety checks on kernel/user copies and MTE heap accesses.
+SECURITY WARNING: Disabling hardened usercopy, KASAN HW tags, and SLUB
+freelist hardening removes runtime memory-safety and heap-hardening
+checks on kernel/user copies and slab allocations.
 
 --- a/mm/usercopy.c
 +++ b/mm/usercopy.c
-@@ -255,7 +255,7 @@ void __check_object_size(const void *ptr, unsigned long n, bool to_user)
+@@ -255,7 +255,7 @@
  }
  EXPORT_SYMBOL(__check_object_size);
  
@@ -29,7 +33,7 @@ runtime memory-safety checks on kernel/user copies and MTE heap accesses.
  {
 --- a/mm/kasan/hw_tags.c
 +++ b/mm/kasan/hw_tags.c
-@@ -39,7 +39,7 @@ enum kasan_arg_vmalloc {
+@@ -39,7 +39,7 @@
  	KASAN_ARG_VMALLOC_ON,
  };
  
@@ -38,3 +42,51 @@ runtime memory-safety checks on kernel/user copies and MTE heap accesses.
  static enum kasan_arg_mode kasan_arg_mode __ro_after_init;
  static enum kasan_arg_vmalloc kasan_arg_vmalloc __initdata;
  
+--- a/mm/slub.c
++++ b/mm/slub.c
+@@ -459,11 +459,8 @@
+ {
+ 	unsigned long encoded;
+ 
+-#ifdef CONFIG_SLAB_FREELIST_HARDENED
+-	encoded = (unsigned long)ptr ^ s->random ^ swab(ptr_addr);
+-#else
++	/* Bypass CONFIG_SLAB_FREELIST_HARDENED while preserving struct kmem_cache KMI */
+ 	encoded = (unsigned long)ptr;
+-#endif
+ 	return (freeptr_t){.v = encoded};
+ }
+ 
+@@ -472,11 +469,7 @@
+ {
+ 	void *decoded;
+ 
+-#ifdef CONFIG_SLAB_FREELIST_HARDENED
+-	decoded = (void *)(ptr.v ^ s->random ^ swab(ptr_addr));
+-#else
+ 	decoded = (void *)ptr.v;
+-#endif
+ 	return decoded;
+ }
+ 
+@@ -527,10 +520,6 @@
+ {
+ 	unsigned long freeptr_addr = (unsigned long)object + s->offset;
+ 
+-#ifdef CONFIG_SLAB_FREELIST_HARDENED
+-	BUG_ON(object == fp); /* naive detection of double free or corruption */
+-#endif
+-
+ 	freeptr_addr = (unsigned long)kasan_reset_tag((void *)freeptr_addr);
+ 	*(freeptr_t *)freeptr_addr = freelist_ptr_encode(s, fp, freeptr_addr);
+ }
+@@ -4755,8 +4744,7 @@
+ {
+ 	struct kmem_cache *cachep;
+ 
+-	if (!IS_ENABLED(CONFIG_SLAB_FREELIST_HARDENED) &&
+-	    !kmem_cache_debug_flags(s, SLAB_CONSISTENCY_CHECKS))
++	if (!kmem_cache_debug_flags(s, SLAB_CONSISTENCY_CHECKS))
+ 		return s;
+ 
+ 	cachep = virt_to_cache(x);
