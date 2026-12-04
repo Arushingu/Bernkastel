@@ -38,7 +38,7 @@ on:
         type: boolean
         default: true
       use_perf_tuning:
-        description: "Performance tuning (BFQ/Kyber/deadline, schedutil, ZRAM LZ4 default)"
+        description: "Performance tuning (BFQ/Kyber/deadline, schedutil, ZRAM LZ4, ARM64 NEON AES-BS/NHPoly1305)"
         required: false
         type: boolean
         default: true
@@ -68,7 +68,7 @@ on:
         type: boolean
         default: true
       use_low_latency_tweaks:
-        description: "KMI-safe low-latency tweaks (ARM64 CRC32 PMULL, ZRAM page_cluster=0, VFS pressure=50, MGLRU/THP/writeback, evdev RCU, dm-crypt)"
+        description: "KMI-safe low-latency tweaks (no PID_IN_CONTEXTIDR, CRC32 PMULL, VFS=50, MGLRU/THP/writeback, evdev RCU, dm-crypt)"
         required: false
         type: boolean
         default: true
@@ -88,7 +88,7 @@ on:
         type: boolean
         default: true
       disable_mem_hardening:
-        description: "Bypass stack-zero, usercopy, KFENCE, slab-nomerge, KASAN tags (KMI-safe; REDUCES SECURITY)"
+        description: "Bypass UBSAN, SLUB freelist, stack-zero, usercopy, KFENCE, slab-nomerge, KASAN tags (KMI-safe; REDUCES SECURITY)"
         required: false
         type: boolean
         default: true
@@ -1002,6 +1002,9 @@ jobs:
             kconfig_set CONFIG_ZRAM_DEF_COMP_LZ4 y
             kconfig_unset CONFIG_ZRAM_DEF_COMP_LZORLE
           fi
+          for cfg in CRYPTO_AES_ARM64_BS CRYPTO_AES_ARM64_NEON_BLK CRYPTO_NHPOLY1305_NEON; do
+            kconfig_enable_if_defined "CONFIG_$cfg"
+          done
 
           grep -q '^CONFIG_MQ_IOSCHED_DEADLINE=y$' "$DEFCONFIG" || perf_fail "mq-deadline missing"
           grep -q '^CONFIG_MQ_IOSCHED_KYBER=y$' "$DEFCONFIG" || perf_fail "Kyber missing"
@@ -1014,6 +1017,11 @@ jobs:
           if kconfig_is_defined ZRAM_DEF_COMP_LZ4; then
             grep -q '^CONFIG_ZRAM_DEF_COMP_LZ4=y$' "$DEFCONFIG" || perf_fail "ZRAM LZ4 default missing"
           fi
+          for cfg in CRYPTO_AES_ARM64_BS CRYPTO_NHPOLY1305_NEON; do
+            if kconfig_is_defined "$cfg"; then
+              grep -q "^CONFIG_${cfg}=y$" "$DEFCONFIG" || perf_fail "CONFIG_${cfg} missing"
+            fi
+          done
           echo "Performance tuning complete"
 
       - name: Apply BORE scheduler
@@ -1129,6 +1137,7 @@ jobs:
             mm/vmscan.c 'lru_gen_min_ttl __read_mostly = HZ;' "VM/sched low-latency"
           apply_patch_once "$GITHUB_WORKSPACE/patches/arm64-crc32-pmull-6.12.patch" \
             arch/arm64/lib/Makefile 'crc32-glue\.o' "ARM64 CRC32 PMULL"
+          kconfig_unset CONFIG_PID_IN_CONTEXTIDR
 
           grep -q 'page_cluster = 0;' mm/swap.c || ll_fail "page_cluster=0 missing"
           grep -q 'evdev_reclaim_client' drivers/input/evdev.c || ll_fail "evdev RCU reclaim missing"
@@ -1140,7 +1149,8 @@ jobs:
           grep -Eq 'sysctl_sched_migration_cost[[:space:]]*=[[:space:]]*300000UL;' kernel/sched/fair.c || ll_fail "sched_migration_cost=300us missing"
           [ -f arch/arm64/lib/crc32-glue.c ] || ll_fail "ARM64 CRC32 PMULL glue missing"
           grep -q 'crc32_le_arm64_4way' arch/arm64/lib/crc32.S || ll_fail "ARM64 CRC32 PMULL assembly missing"
-          echo "KMI-safe low-latency, VM/VFS/sched, and ARM64 CRC32 PMULL tweaks applied"
+          grep -q '^# CONFIG_PID_IN_CONTEXTIDR is not set$' "$DEFCONFIG" || ll_fail "PID_IN_CONTEXTIDR disable missing"
+          echo "KMI-safe low-latency, VM/VFS/sched, no-CONTEXTIDR, and ARM64 CRC32 PMULL tweaks applied"
 
       - name: Update lib/zstd to 1.5.6
         if: inputs.use_zstd_update
@@ -1204,11 +1214,15 @@ jobs:
           kconfig_unset CONFIG_INIT_STACK_ALL_ZERO
           kconfig_set CONFIG_KFENCE_SAMPLE_INTERVAL 0
           kconfig_set CONFIG_SLAB_MERGE_DEFAULT y
+          kconfig_unset CONFIG_UBSAN
+          kconfig_unset CONFIG_UBSAN_TRAP
 
           grep -q 'static bool enable_checks __initdata = false;' mm/usercopy.c \
             || mh_fail "hardened_usercopy default bypass missing"
           grep -q 'static enum kasan_arg kasan_arg __ro_after_init = KASAN_ARG_OFF;' mm/kasan/hw_tags.c \
             || mh_fail "KASAN_HW_TAGS default bypass missing"
+          grep -q 'Bypass CONFIG_SLAB_FREELIST_HARDENED' mm/slub.c \
+            || mh_fail "SLAB_FREELIST_HARDENED bypass missing"
           grep -q '^CONFIG_INIT_STACK_NONE=y$' "$DEFCONFIG" \
             || mh_fail "CONFIG_INIT_STACK_NONE missing"
           grep -q '^# CONFIG_INIT_STACK_ALL_ZERO is not set$' "$DEFCONFIG" \
@@ -1217,7 +1231,9 @@ jobs:
             || mh_fail "CONFIG_KFENCE_SAMPLE_INTERVAL=0 missing"
           grep -q '^CONFIG_SLAB_MERGE_DEFAULT=y$' "$DEFCONFIG" \
             || mh_fail "CONFIG_SLAB_MERGE_DEFAULT=y missing"
-          echo "Note (reduced security): kernel memory hardening reduced (INIT_STACK_NONE, hardened_usercopy bypass, KFENCE_SAMPLE_INTERVAL=0, SLAB_MERGE_DEFAULT=y, KASAN_HW_TAGS default off)"
+          grep -q '^# CONFIG_UBSAN is not set$' "$DEFCONFIG" \
+            || mh_fail "CONFIG_UBSAN unset missing"
+          echo "Note (reduced security): kernel memory hardening reduced (UBSAN=n, SLAB_FREELIST_HARDENED bypass, INIT_STACK_NONE, hardened_usercopy bypass, KFENCE_SAMPLE_INTERVAL=0, SLAB_MERGE_DEFAULT=y, KASAN_HW_TAGS default off)"
           echo "KMI-safe memory hardening bypasses applied"
 
       - name: Apply MT6789 CPU optimization
@@ -1532,6 +1548,8 @@ jobs:
             require CONFIG_KFENCE y
             require CONFIG_KFENCE_SAMPLE_INTERVAL 0
             require CONFIG_SLAB_MERGE_DEFAULT y
+            require CONFIG_SLAB_FREELIST_HARDENED y
+            require CONFIG_UBSAN n
             grep -q 'static bool enable_checks __initdata = false;' \
               "$KERNEL_ROOT/common/mm/usercopy.c" || {
               echo "::error::hardened_usercopy bypass patch is missing"
@@ -1540,6 +1558,11 @@ jobs:
             grep -q 'static enum kasan_arg kasan_arg __ro_after_init = KASAN_ARG_OFF;' \
               "$KERNEL_ROOT/common/mm/kasan/hw_tags.c" || {
               echo "::error::KASAN_HW_TAGS bypass patch is missing"
+              FAIL=1
+            }
+            grep -q 'Bypass CONFIG_SLAB_FREELIST_HARDENED' \
+              "$KERNEL_ROOT/common/mm/slub.c" || {
+              echo "::error::SLAB_FREELIST_HARDENED bypass patch is missing"
               FAIL=1
             }
           fi
@@ -1634,6 +1657,9 @@ jobs:
             done
             require CONFIG_ZRAM_DEF_COMP_LZ4 y
             require CONFIG_ZRAM_DEF_COMP '"lz4"'
+            require CONFIG_CRYPTO_AES_ARM64_BS y
+            require CONFIG_CRYPTO_AES_ARM64_NEON_BLK y
+            require CONFIG_CRYPTO_NHPOLY1305_NEON y
           fi
           if [ "${{ inputs.use_bore }}" = "true" ]; then
             require CONFIG_SCHED_BORE y
@@ -1672,6 +1698,7 @@ jobs:
             }
           fi
           if [ "${{ inputs.use_low_latency_tweaks }}" = "true" ]; then
+            require CONFIG_PID_IN_CONTEXTIDR n
             grep -q 'page_cluster = 0;' "$KERNEL_ROOT/common/mm/swap.c" || {
               echo "::error::low-latency page_cluster=0 patch is missing"
               FAIL=1
@@ -1897,7 +1924,7 @@ jobs:
               || [ "${{ inputs.disable_mem_hardening }}" = "true" ]; then
               SEC_ITEMS=()
               [ "${{ inputs.disable_cpu_mitigations }}" = "true" ] && SEC_ITEMS+=("CPU mitigations and KPTI (\`mitigations=off\`, Spectre v2/v4/BHB)")
-              [ "${{ inputs.disable_mem_hardening }}" = "true" ] && SEC_ITEMS+=("auto stack zeroing (\`INIT_STACK_NONE\`), \`hardened_usercopy\`, KFENCE sampling, slab isolation (\`SLAB_MERGE_DEFAULT\`), and \`KASAN_HW_TAGS\`")
+              [ "${{ inputs.disable_mem_hardening }}" = "true" ] && SEC_ITEMS+=("UBSAN (\`CONFIG_UBSAN=n\`), SLUB freelist hardening, auto stack zeroing (\`INIT_STACK_NONE\`), \`hardened_usercopy\`, KFENCE sampling, slab isolation (\`SLAB_MERGE_DEFAULT\`), and \`KASAN_HW_TAGS\`")
               [ "${{ inputs.disable_init_on_alloc }}" = "true" ] && SEC_ITEMS+=("\`INIT_ON_ALLOC_DEFAULT_ON\`")
               SEC_LIST=""
               for item in "${SEC_ITEMS[@]}"; do
