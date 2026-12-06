@@ -1,11 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] mm: bypass usercopy, KASAN HW tags, and SLUB freelist hardening (KMI-safe)
+Subject: [PATCH] mm: bypass usercopy, KASAN HW tags, and SLUB freelist hardening/random (KMI-safe)
 
-Disabling CONFIG_HARDENED_USERCOPY, CONFIG_KASAN_HW_TAGS, or
-CONFIG_SLAB_FREELIST_HARDENED in defconfig breaks Android 16 GKI 6.12
-KMI by altering struct kmem_cache or removing exported symbols. Instead,
-keep all Kconfig options and KMI structs intact while bypassing the hot-
-path checks:
+Disabling CONFIG_HARDENED_USERCOPY, CONFIG_KASAN_HW_TAGS,
+CONFIG_SLAB_FREELIST_HARDENED, or CONFIG_SLAB_FREELIST_RANDOM in
+defconfig breaks Android 16 GKI 6.12 KMI by altering struct kmem_cache
+or removing exported symbols. Instead, keep all Kconfig options and KMI
+structs intact while bypassing the hot-path checks:
 
 - mm/usercopy.c: set enable_checks = false (activates bypass_usercopy_checks
   static branch; re-enableable with hardened_usercopy=on)
@@ -13,12 +13,13 @@ path checks:
   disabled on MTE-capable SoCs and is a no-op without MTE; re-enableable
   with kasan=on)
 - mm/slub.c: bypass freelist pointer XOR/swab obfuscation, double-free
-  BUG_ON, and cache_from_obj() virt_to_cache() checks in private helpers
-  while leaving struct kmem_cache::random intact for GKI KMI
+  BUG_ON, cache_from_obj() virt_to_cache() checks, and shuffle_freelist()
+  randomization in private helpers while leaving struct kmem_cache::random
+  and struct kmem_cache::random_seq intact for GKI KMI
 
 SECURITY WARNING: Disabling hardened usercopy, KASAN HW tags, and SLUB
-freelist hardening removes runtime memory-safety and heap-hardening
-checks on kernel/user copies and slab allocations.
+freelist hardening/randomization removes runtime memory-safety and
+heap-hardening checks on kernel/user copies and slab allocations.
 
 --- a/mm/usercopy.c
 +++ b/mm/usercopy.c
@@ -80,6 +81,15 @@ checks on kernel/user copies and slab allocations.
  	freeptr_addr = (unsigned long)kasan_reset_tag((void *)freeptr_addr);
  	*(freeptr_t *)freeptr_addr = freelist_ptr_encode(s, fp, freeptr_addr);
  }
+@@ -2504,7 +2493,7 @@
+ 	return slab;
+ }
+ 
+-#ifdef CONFIG_SLAB_FREELIST_RANDOM
++#if 0 /* Bypass CONFIG_SLAB_FREELIST_RANDOM while preserving struct kmem_cache KMI */
+ /* Pre-initialize the random sequence cache */
+ static int init_cache_random_seq(struct kmem_cache *s)
+ {
 @@ -4755,8 +4744,7 @@
  {
  	struct kmem_cache *cachep;
