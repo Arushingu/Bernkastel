@@ -16,7 +16,7 @@ matching workflow inputs. They are only applied to
 | `low-latency-tweaks-6.12.patch` | KMI-safe low-latency hunks from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) `6.12/0003-cachy.patch` (commit `026ccdcaf2af0f047da915693438a7a95ccda4ee`): ZRAM `page_cluster=0`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, async RCU `evdev` client reclaim, and `dm-crypt` workqueue bypass | `2f0cdd8cb560a405eb652787b4fb8cc16d3367e6aac48e607e4cddef034b5a23` |
 | `zstd-1.5.6-6.12.patch` | Kernel `lib/zstd` 1.5.6 update from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) `6.12/0007-zstd.patch` (commit `026ccdcaf2af0f047da915693438a7a95ccda4ee`) | `d1659eb3e4370a9eef0f79ced5761163d625f4946d47f4294a3be67823416793` |
 | `cpu-mitigations-off-6.12.patch` | Local patch defaulting `cpu_mitigations` to `CPU_MITIGATIONS_OFF` and checking `cpu_mitigations_off()` before the KASLR KPTI fallback (`mitigations=off` + `kpti=off` default; **reduces CPU side-channel security**) | `52476112cdb3f5cd58f29b64b0039eae8bc5725bbc1f1f0d95c7572e64fe3aab` |
-| `mem-hardening-bypass-6.12.patch` | Local KMI-safe bypass defaulting `hardened_usercopy` (`enable_checks=false`) and `KASAN_HW_TAGS` (`KASAN_ARG_OFF`) to off and bypassing `SLAB_FREELIST_HARDENED` hot-path checks in `mm/slub.c` without changing `struct kmem_cache` or exported symbols (**reduces kernel memory security**) | `8af9ed2e2caa0936399563f9d9308ed979d4d4286729f86f0f58eb30ceba4dab` |
+| `mem-hardening-bypass-6.12.patch` | Local KMI-safe bypass defaulting `hardened_usercopy` (`enable_checks=false`) and `KASAN_HW_TAGS` (`KASAN_ARG_OFF`) to off and bypassing `SLAB_FREELIST_HARDENED` and `SLAB_FREELIST_RANDOM` in `mm/slub.c` without changing `struct kmem_cache` or exported symbols (**reduces kernel memory security**) | `8186bdd17e5e2728fc487050036dc59f806283ff449cd0c7348e84c2a36ab667` |
 | `cpu-opt-mt6789-6.12.patch` | Local `arch/arm64/Makefile` tuning for MT6789 Cortex-A76/A55 (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`; requires ARMv8.2-A CPUs with LSE, CRC32, and LRCPC) | `99c7e01e49d4ec10ad12b6e27956c2e345af2abd033228b4f3f2001961363625` |
 | `mthp-64k-default-6.12.patch` | Local `mm/huge_memory.c` default enabling 64 KB anonymous mTHP (`always`) on 4 KB-page ARM64 (`ARM64_CONTPTE`) while keeping 2 MB THP on `inherit` (`madvise`) | `165c09599b7e101cc7a35c59ac02a16f79b6b94e52d7e6d58dc92d442fea54a8` |
 | `cpuidle-teo-default-6.12.patch` | Local `drivers/cpuidle/governors/teo.c` rating bump (`19` -> `21`) so TEO is selected over `menu` (`20`) by default | `67d4f2df3d3f3a0cc19a5e0ba111953f15962262994e41ae0e5087f7863d6b2c` |
@@ -58,17 +58,18 @@ matching workflow inputs. They are only applied to
   on the command line) if side-channel protection is required.
 - `mem-hardening-bypass-6.12.patch` bypasses `HARDENED_USERCOPY` and
   `KASAN_HW_TAGS` via their runtime boot defaults and skips
-  `SLAB_FREELIST_HARDENED` pointer obfuscation, double-free `BUG_ON`, and
-  `cache_from_obj()` lookups in private `mm/slub.c` helpers rather than
-  changing Kconfig, keeping `struct kmem_cache` (including `random`),
+  `SLAB_FREELIST_HARDENED` pointer obfuscation, double-free `BUG_ON`,
+  `cache_from_obj()` lookups, and `SLAB_FREELIST_RANDOM` freelist
+  shuffling in private `mm/slub.c` helpers rather than changing Kconfig,
+  keeping `struct kmem_cache` (including `random` and `random_seq`),
   `__check_object_size`, and `kasan_flag_enabled` KMI-compatible with
   vendor modules. When paired with `CONFIG_UBSAN=n`,
   `CONFIG_INIT_STACK_NONE=y`, `CONFIG_KFENCE_SAMPLE_INTERVAL=0`, and
   `CONFIG_SLAB_MERGE_DEFAULT=y` (`disable_mem_hardening`), **security
   trade-off:** kernel UBSAN checks are removed, SLUB freelist pointers are
-  no longer obfuscated, uninitialized stack variables are no longer
-  auto-zeroed, usercopy bounds checks and KFENCE sampling are bypassed,
-  and compatible slab caches are merged.
+  no longer obfuscated or randomized, uninitialized stack variables are no
+  longer auto-zeroed, usercopy bounds checks and KFENCE sampling are
+  bypassed, and compatible slab caches are merged.
 - `cpu-opt-mt6789-6.12.patch` emits ARMv8.2-A instructions (`+lse+crc+rcpc`)
   tuned for Cortex-A76, matching the common ISA of MT6789 (Cortex-A76 +
   Cortex-A55). Disable `use_mt6789_cpu_opt` when building for older
