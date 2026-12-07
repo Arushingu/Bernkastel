@@ -107,6 +107,27 @@ python3 "$SCRIPT_DIR/normalize_task_mmu.py" "$SUSFS_PATCH"
 
 patch -p1 < "$SUSFS_PATCH" || true
 
+# Upstream susfs4ksu 0680cde7b6d9 (gki-android16-6.12-dev) loops over
+# ksu_susfs_prefixes with an undeclared `p` in is_ignored_symbol() because
+# Linux 6.12 removed the old `const char * const *p;` local variable.
+if [ -f scripts/kallsyms.c ] && grep -qF 'for (p = ksu_susfs_prefixes; *p; p++)' scripts/kallsyms.c; then
+  python3 - <<'PYEOF'
+import re
+
+p = "scripts/kallsyms.c"
+src = open(p, encoding="utf-8", errors="surrogateescape").read()
+m = re.search(r"static bool is_ignored_symbol\([^)]*\)\n\{", src)
+if m:
+    end = src.find("\n}\n", m.start())
+    body = src[m.start():end] if end > 0 else ""
+    needle = "for (p = ksu_susfs_prefixes; *p; p++)"
+    if needle in body and not re.search(r"\bconst\s+char\s*\*\s*(?:const\s*)?\*\s*p\b", body):
+        fixed = body.replace(needle, "for (const char * const *p = ksu_susfs_prefixes; *p; p++)", 1)
+        open(p, "w", encoding="utf-8", errors="surrogateescape").write(src[:m.start()] + fixed + src[end:])
+        print("scripts/kallsyms.c: declared loop variable p in is_ignored_symbol()")
+PYEOF
+fi
+
 for f in security/selinux/ss/services.c security/selinux/hooks.c; do
   [ -f "$f" ] || continue
   if grep -q 'void susfs_security_compute_av_user' "$f" \
