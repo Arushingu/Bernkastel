@@ -58,7 +58,7 @@ on:
         type: boolean
         default: true
       use_low_latency_tweaks:
-        description: "KMI-safe low-latency tweaks (no CONTEXTIDR/softlockup/wq_watchdog, CRC32 PMULL, VFS=50, MGLRU/THP, evdev RCU, dm-crypt)"
+        description: "KMI-safe low-latency tweaks (no CONTEXTIDR/wq_watchdog, CRC32 PMULL, VFS=50, MGLRU/THP, evdev RCU, dm-crypt)"
         required: false
         type: boolean
         default: true
@@ -1128,7 +1128,6 @@ jobs:
           apply_patch_once "$GITHUB_WORKSPACE/patches/arm64-crc32-pmull-6.12.patch" \
             arch/arm64/lib/Makefile 'crc32-glue\.o' "ARM64 CRC32 PMULL"
           kconfig_unset CONFIG_PID_IN_CONTEXTIDR
-          kconfig_unset CONFIG_SOFTLOCKUP_DETECTOR
           kconfig_unset CONFIG_WQ_WATCHDOG
 
           grep -q 'page_cluster = 0;' mm/swap.c || ll_fail "page_cluster=0 missing"
@@ -1142,9 +1141,8 @@ jobs:
           [ -f arch/arm64/lib/crc32-glue.c ] || ll_fail "ARM64 CRC32 PMULL glue missing"
           grep -q 'crc32_le_arm64_4way' arch/arm64/lib/crc32.S || ll_fail "ARM64 CRC32 PMULL assembly missing"
           grep -q '^# CONFIG_PID_IN_CONTEXTIDR is not set$' "$DEFCONFIG" || ll_fail "PID_IN_CONTEXTIDR disable missing"
-          grep -q '^# CONFIG_SOFTLOCKUP_DETECTOR is not set$' "$DEFCONFIG" || ll_fail "SOFTLOCKUP_DETECTOR disable missing"
           grep -q '^# CONFIG_WQ_WATCHDOG is not set$' "$DEFCONFIG" || ll_fail "WQ_WATCHDOG disable missing"
-          echo "KMI-safe low-latency, VM/VFS/sched, no-CONTEXTIDR/softlockup/wq_watchdog, and ARM64 CRC32 PMULL tweaks applied"
+          echo "KMI-safe low-latency, VM/VFS/sched, no-CONTEXTIDR/wq_watchdog, and ARM64 CRC32 PMULL tweaks applied"
 
       - name: Update lib/zstd to 1.5.6
         if: inputs.use_zstd_update
@@ -1495,6 +1493,8 @@ jobs:
           require CONFIG_HZ_1000 y
           require CONFIG_NO_HZ_IDLE y
           require CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE y
+          require CONFIG_SOFTLOCKUP_DETECTOR y
+          require CONFIG_GENERIC_IRQ_STAT_SNAPSHOT y
           if [ "${{ inputs.disable_init_on_alloc }}" = "true" ]; then
             require CONFIG_INIT_ON_ALLOC_DEFAULT_ON n
           fi
@@ -1672,7 +1672,6 @@ jobs:
           fi
           if [ "${{ inputs.use_low_latency_tweaks }}" = "true" ]; then
             require CONFIG_PID_IN_CONTEXTIDR n
-            require CONFIG_SOFTLOCKUP_DETECTOR n
             require CONFIG_WQ_WATCHDOG n
             grep -q 'page_cluster = 0;' "$KERNEL_ROOT/common/mm/swap.c" || {
               echo "::error::low-latency page_cluster=0 patch is missing"
