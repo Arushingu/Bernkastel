@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] cpuidle: Add fixed-point ARM64 NAP v0.6.5-fp governor (KMI-safe)
+Subject: [PATCH] cpuidle: Add fixed-point ARM64 NAP v0.6.6-fp governor (KMI-safe)
 
 Clean-room integer fixed-point implementation of the Neural Adaptive
 Predictor (NAP) survival-distribution cpuidle governor architecture
@@ -12,13 +12,17 @@ targeting Android 16 GKI 6.12.38 (ARM64):
 - Compact L1D-friendly Q4.12 fixed-point MLP (16 hidden ReLU units,
   16 survival probability outputs, ~4.2 KB per CPU) with pretrained
   mobile prior weights and exact 257-entry Q16 sigmoid LUT.
-- O(bins + states) exact integration of expected energy E (using
-  cumulative break-even entry energy derived from each state's
-  target_residency_ns) and expected avoidable wakeup latency L via
-  prefix sums, choosing argmin(E + lambda * L).
+- O(bins + states) exact integration of expected energy E and expected
+  avoidable wakeup latency L via prefix sums, separating tied DT
+  target_residency_ns states (such as MT6789 mcusysoff..system_bus all
+  declaring 4000 us with 1.05..4.10 ms exit latencies) via
+  max(res_ns, 3 * exit_latency_ns) and capping energy integration for
+  s2idle sentinel residencies.
 - Per-CPU closed-loop budget_ppm latency controller (default 4000 ppm)
   and masked cross-entropy online SGD deferred to select() so wakeup
-  reflect() stays minimal.
+  reflect() stays minimal, evaluating latency/overshoot against the
+  actual entered state returned to reflect() and accounting for
+  driver-rejected idles (index < 0).
 - Pure 16/32/64-bit integer arithmetic with zero FPU/SIMD usage, safe
   under irqs_disabled() in ARM64 do_idle(), with rating=25 (above TEO
   and menu) and zero kernel struct or GKI KMI changes.
@@ -65,10 +69,10 @@ index 0000000..9427fa1
 +obj-y := nap.o
 diff --git a/drivers/cpuidle/governors/nap/nap.c b/drivers/cpuidle/governors/nap/nap.c
 new file mode 100644
-index 0000000..1213fe6
+index 0000000..b03a7f5
 --- /dev/null
 +++ b/drivers/cpuidle/governors/nap/nap.c
-@@ -0,0 +1,1015 @@
+@@ -0,0 +1,1052 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nap.c - Fixed-point Neural Adaptive Predictor (NAP) cpuidle governor
@@ -113,12 +117,13 @@ index 0000000..1213fe6
 +#include "nap.h"
 +#include "nap_weights.h"
 +
-+#define NAP_VERSION		"0.6.5-fp"
++#define NAP_VERSION		"0.6.6-fp"
 +#define NAP_RATING		25
 +
-+#define NAP_LAMBDA_INIT_Q8	(256ULL << 8)
++#define NAP_LAMBDA_INIT_Q8	(1024ULL << 8)
 +#define NAP_LAMBDA_MIN_Q8	(1ULL << 8)
 +#define NAP_LAMBDA_MAX_Q8	(65536ULL << 8)
++#define NAP_MAX_EFF_RES_NS	1000000000ULL	/* 1 s cap for energy model */
 +
 +/* Representative idle durations (ns) for the 17 survival intervals */
 +static const u64 nap_bin_rep_ns[NAP_N_BINS] = {
@@ -135,7 +140,7 @@ index 0000000..1213fe6
 +static unsigned int nap_tick_stop_cost_ns = 3000;
 +static unsigned int nap_tick_wake_cost_ns = 5000;
 +static unsigned int nap_power_milli[CPUIDLE_STATE_MAX] = {
-+	1000, 420, 200, 110, 65, 38, 22, 12, 8, 5,
++	1000, 420, 200, 110, 75, 50, 25, 12, 8, 5,
 +};
 +static atomic_t nap_power_gen = ATOMIC_INIT(1);
 +static atomic_t nap_nr_idle = ATOMIC_INIT(0);
@@ -204,27 +209,47 @@ index 0000000..1213fe6
 +
 +/* ==================== State energy & oracle helpers ==================== */
 +
-+static void nap_refresh_entry_energy(struct nap_cpu *d,
-+				     struct cpuidle_driver *drv)
++/*
++ * Build per-CPU effective residencies and cumulative break-even entry energies.
++ * When adjacent deeper states share an identical DT target_residency_ns
++ * (e.g. MediaTek MT6789 mcusysoff..system_bus all at 4000 us while exit
++ * latency grows from 1.05 ms to 4.10 ms), separate tied states using
++ * max(res_ns, 3 * exit_latency_ns) so high-latency states are only chosen
++ * when expected idle time clearly justifies their wakeup cost.
++ */
++static void nap_refresh_state_model(struct nap_cpu *d,
++				    struct cpuidle_driver *drv)
 +{
 +	int count = min_t(int, drv->state_count, CPUIDLE_STATE_MAX);
 +	int s;
 +
++	d->eff_res_ns[0] = (u64)max_t(s64, drv->states[0].target_residency_ns, 0);
 +	d->entry_energy_us[0] = 0;
++
 +	for (s = 1; s < count; s++) {
 +		u32 p_prev = READ_ONCE(nap_power_milli[s - 1]);
 +		u32 p_cur = READ_ONCE(nap_power_milli[s]);
 +		u64 dp = (p_prev > p_cur) ? (p_prev - p_cur) : 0;
-+		u64 res_ns = drv->states[s].target_residency_ns > 0 ?
-+			     (u64)drv->states[s].target_residency_ns : 0;
++		u64 raw_res = (u64)max_t(s64, drv->states[s].target_residency_ns, 0);
++		u64 lat_ns = (u64)max_t(s64, drv->states[s].exit_latency_ns, 0);
++		u64 eff_res = raw_res;
++		u64 capped_res;
 +
++		if (eff_res <= d->eff_res_ns[s - 1])
++			eff_res = max_t(u64, eff_res,
++					max_t(u64, lat_ns * 3ULL,
++					      d->eff_res_ns[s - 1] + 1ULL));
++
++		d->eff_res_ns[s] = eff_res;
++		capped_res = min_t(u64, eff_res, NAP_MAX_EFF_RES_NS);
 +		d->entry_energy_us[s] = d->entry_energy_us[s - 1] +
-+					dp * (res_ns >> 10);
++					dp * (capped_res >> 10);
 +	}
 +	d->power_gen = atomic_read(&nap_power_gen);
 +}
 +
-+static inline int nap_oracle_state(struct cpuidle_driver *drv,
++static inline int nap_oracle_state(const struct nap_cpu *d,
++				   struct cpuidle_driver *drv,
 +				   struct cpuidle_device *dev,
 +				   int state_count, u64 dur_ns,
 +				   s64 latency_req)
@@ -237,7 +262,7 @@ index 0000000..1213fe6
 +			continue;
 +		if (drv->states[s].exit_latency_ns > latency_req)
 +			continue;
-+		if ((u64)max_t(s64, drv->states[s].target_residency_ns, 0) <= dur_ns)
++		if (d->eff_res_ns[s] <= dur_ns)
 +			best = s;
 +	}
 +	return best;
@@ -341,28 +366,30 @@ index 0000000..1213fe6
 +}
 +
 +static noinline void nap_process_prev_sample(struct nap_cpu *d,
-+				    struct cpuidle_driver *drv,
-+				    struct cpuidle_device *dev,
-+				    int state_count, s64 latency_req)
++					     struct cpuidle_driver *drv,
++					     struct cpuidle_device *dev,
++					     int state_count, s64 latency_req)
 +{
 +	u64 actual_ns = d->sample_actual_ns;
 +	u64 budget = READ_ONCE(nap_budget_ppm);
++	int entered = clamp_t(int, d->sample_entered_idx, 0, state_count - 1);
 +	int opt;
 +	u64 lat_c, lat_o, avoid_ns, cycle_ns;
 +
 +	if (READ_ONCE(nap_learn_enabled))
 +		nap_learn_step(d, actual_ns, d->sample_tick_trunc);
 +
-+	opt = nap_oracle_state(drv, dev, state_count, actual_ns, latency_req);
-+	lat_c = (u64)max_t(s64, drv->states[d->last_idx].exit_latency_ns, 0);
++	/* Evaluate avoidable latency and overshoot against the ACTUAL entered state */
++	opt = nap_oracle_state(d, drv, dev, state_count, actual_ns, latency_req);
++	lat_c = (u64)max_t(s64, drv->states[entered].exit_latency_ns, 0);
 +	lat_o = (u64)max_t(s64, drv->states[opt].exit_latency_ns, 0);
 +	avoid_ns = (lat_c > lat_o) ? (lat_c - lat_o) : 0;
 +	if (d->last_stopped_tick && actual_ns < TICK_NSEC)
 +		avoid_ns += READ_ONCE(nap_tick_wake_cost_ns);
 +
 +	d->stats.avoids_ns += avoid_ns;
-+	if (d->last_idx > 0 &&
-+	    actual_ns < (u64)max_t(s64, drv->states[d->last_idx].target_residency_ns, 0))
++	if (entered > 0 &&
++	    actual_ns < (u64)max_t(s64, drv->states[entered].target_residency_ns, 0))
 +		d->stats.overshoots++;
 +
 +	cycle_ns = min_t(u64, d->last_busy_ns + actual_ns, 10000000000ULL);
@@ -420,6 +447,19 @@ index 0000000..1213fe6
 +		return 0;
 +	}
 +
++	/*
++	 * If d->in_idle is still set on select() entry, the previous
++	 * cpuidle_enter() returned < 0 (rejected by driver, e.g. mtk_lpm)
++	 * so cpuidle_reflect() was skipped. Account for it and drop stale state.
++	 */
++	if (unlikely(d->in_idle)) {
++		atomic_dec(&nap_nr_idle);
++		d->in_idle = false;
++		d->have_sample = false;
++		d->sample_ready = false;
++		d->stats.rejected++;
++	}
++
 +	latency_req = cpuidle_governor_latency_req(dev->cpu);
 +
 +	if (unlikely(READ_ONCE(d->reset_pending))) {
@@ -433,7 +473,7 @@ index 0000000..1213fe6
 +	}
 +
 +	if (unlikely(d->power_gen != atomic_read(&nap_power_gen)))
-+		nap_refresh_entry_energy(d, drv);
++		nap_refresh_state_model(d, drv);
 +
 +	/* Defer SGD + budget update from previous wakeup to here (zero wake latency) */
 +	if (d->have_sample && d->sample_ready)
@@ -459,10 +499,8 @@ index 0000000..1213fe6
 +	d->enter_irqs = kstat_cpu_irqs_sum(dev->cpu);
 +	d->last_timer_ns = timer_ns;
 +	d->last_busy_ns = busy_ns;
-+	if (!d->in_idle) {
-+		atomic_inc(&nap_nr_idle);
-+		d->in_idle = true;
-+	}
++	atomic_inc(&nap_nr_idle);
++	d->in_idle = true;
 +	d->stats.selects++;
 +
 +	/* Fast-path short-circuit when no deeper state can break even */
@@ -480,7 +518,6 @@ index 0000000..1213fe6
 +		d->have_sample = false;
 +		d->sample_ready = false;
 +		d->stats.short_circuits++;
-+		d->stats.state_entries[0]++;
 +		return 0;
 +	}
 +
@@ -589,7 +626,7 @@ index 0000000..1213fe6
 +			continue;
 +		dur_ns = min_t(u64, nap_bin_rep_ns[b], timer_ns);
 +		sum_t_q16 += (u64)p * (dur_ns >> 10);
-+		opt = nap_oracle_state(drv, dev, state_count, dur_ns, latency_req);
++		opt = nap_oracle_state(d, drv, dev, state_count, dur_ns, latency_req);
 +		opt_lat_us = (u64)max_t(s64, drv->states[opt].exit_latency_ns, 0) >> 10;
 +		prob_by_opt[opt] += p;
 +		wlat_by_opt[opt] += (u64)p * opt_lat_us;
@@ -603,7 +640,7 @@ index 0000000..1213fe6
 +		u64 tick_wake_us = READ_ONCE(nap_tick_wake_cost_ns) >> 10;
 +
 +		for (s = 0; s < state_count; s++) {
-+			u64 res_ns, lat_us, E, L, cost;
++			u64 eff_res, lat_us, E, L, cost;
 +			bool st;
 +
 +			if (dev->states_usage[s].disable ||
@@ -612,8 +649,8 @@ index 0000000..1213fe6
 +				pref_wlat += wlat_by_opt[s];
 +				continue;
 +			}
-+			res_ns = (u64)max_t(s64, drv->states[s].target_residency_ns, 0);
-+			if (s > 0 && res_ns > timer_ns)
++			eff_res = d->eff_res_ns[s];
++			if (s > 0 && eff_res > timer_ns)
 +				break;
 +
 +			lat_us = (u64)max_t(s64, drv->states[s].exit_latency_ns, 0) >> 10;
@@ -627,7 +664,7 @@ index 0000000..1213fe6
 +
 +			st = tick_stopped ||
 +			     (can_stop && !(drv->states[s].flags & CPUIDLE_FLAG_POLLING) &&
-+			      (res_ns >= TICK_NSEC / 2 || S[11] > (NAP_Q16_ONE / 2)));
++			      (eff_res >= TICK_NSEC / 2 || S[11] > (NAP_Q16_ONE / 2)));
 +			if (st && !tick_stopped) {
 +				E += (u64)p0 * (tick_stop_us + tick_wake_us);
 +				L += tick_wake_us;
@@ -655,7 +692,6 @@ index 0000000..1213fe6
 +	d->last_stopped_tick = best_st;
 +	d->have_sample = true;
 +	d->sample_ready = false;
-+	d->stats.state_entries[best_s]++;
 +
 +	return best_s;
 +}
@@ -665,6 +701,7 @@ index 0000000..1213fe6
 +	struct nap_cpu *d = this_cpu_ptr(&nap_cpus);
 +	u64 measured_ns = dev->last_residency_ns;
 +	unsigned long now_irqs = kstat_cpu_irqs_sum(dev->cpu);
++	int entered = clamp_t(int, index, 0, CPUIDLE_STATE_MAX - 1);
 +	bool tick_trunc;
 +	int i;
 +
@@ -674,6 +711,7 @@ index 0000000..1213fe6
 +		atomic_dec(&nap_nr_idle);
 +		d->in_idle = false;
 +	}
++	d->stats.state_entries[entered]++;
 +
 +	tick_trunc = !d->last_stopped_tick && tick_nohz_idle_got_tick() &&
 +		     d->last_timer_ns > TICK_NSEC;
@@ -685,6 +723,7 @@ index 0000000..1213fe6
 +	if (d->have_sample) {
 +		d->sample_actual_ns = measured_ns;
 +		d->sample_tick_trunc = tick_trunc;
++		d->sample_entered_idx = entered;
 +		d->sample_ready = true;
 +	}
 +
@@ -719,7 +758,7 @@ index 0000000..1213fe6
 +	d->last_busy_ns = 50000ULL;
 +	d->have_sample = false;
 +	d->sample_ready = false;
-+	nap_refresh_entry_energy(d, drv);
++	nap_refresh_state_model(d, drv);
 +
 +	return 0;
 +}
@@ -796,8 +835,8 @@ index 0000000..1213fe6
 +static ssize_t stats_show(struct kobject *kobj, struct kobj_attribute *attr,
 +			  char *buf)
 +{
-+	u64 selects = 0, shorts = 0, overshoots = 0, avoids = 0;
-+	u64 learns = 0, stop_ticks = 0, lam_sum = 0;
++	u64 selects = 0, shorts = 0, rejected = 0, overshoots = 0;
++	u64 avoids = 0, learns = 0, stop_ticks = 0, lam_sum = 0;
 +	u64 entries[CPUIDLE_STATE_MAX] = { 0 };
 +	int cpu, ncpus = 0, s, len = 0;
 +
@@ -806,6 +845,7 @@ index 0000000..1213fe6
 +
 +		selects += READ_ONCE(d->stats.selects);
 +		shorts += READ_ONCE(d->stats.short_circuits);
++		rejected += READ_ONCE(d->stats.rejected);
 +		overshoots += READ_ONCE(d->stats.overshoots);
 +		avoids += READ_ONCE(d->stats.avoids_ns);
 +		learns += READ_ONCE(d->stats.learns);
@@ -818,6 +858,7 @@ index 0000000..1213fe6
 +
 +	len += sysfs_emit_at(buf, len, "selects: %llu\n", selects);
 +	len += sysfs_emit_at(buf, len, "short_circuits: %llu\n", shorts);
++	len += sysfs_emit_at(buf, len, "rejected_count: %llu\n", rejected);
 +	len += sysfs_emit_at(buf, len, "overshoot_count: %llu\n", overshoots);
 +	len += sysfs_emit_at(buf, len, "overshoot_rate_permil: %llu\n",
 +			     selects ? div64_u64(overshoots * 1000ULL, selects) : 0);
@@ -1086,10 +1127,10 @@ index 0000000..1213fe6
 +postcore_initcall(nap_governor_init);
 diff --git a/drivers/cpuidle/governors/nap/nap.h b/drivers/cpuidle/governors/nap/nap.h
 new file mode 100644
-index 0000000..bbfc1e4
+index 0000000..15b55c5
 --- /dev/null
 +++ b/drivers/cpuidle/governors/nap/nap.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,94 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * nap.h - Fixed-point Neural Adaptive Predictor (NAP) cpuidle governor
@@ -1133,6 +1174,7 @@ index 0000000..bbfc1e4
 +struct nap_stats {
 +	u64 selects;
 +	u64 short_circuits;
++	u64 rejected;
 +	u64 overshoots;
 +	u64 avoids_ns;
 +	u64 learns;
@@ -1159,6 +1201,7 @@ index 0000000..bbfc1e4
 +	bool sample_tick_trunc;
 +	u64 sample_actual_ns;
 +	int last_idx;
++	int sample_entered_idx;
 +	bool last_stopped_tick;
 +
 +	/* Cached forward-pass activations for deferred online SGD */
@@ -1167,7 +1210,8 @@ index 0000000..bbfc1e4
 +	s32 hid[NAP_N_HID];
 +	s32 s_raw[NAP_N_OUT];
 +
-+	/* Cached cumulative break-even entry energy per state (mW * us) */
++	/* Cached state model (effective residency + cumulative break-even energy) */
++	u64 eff_res_ns[CPUIDLE_STATE_MAX];
 +	u64 entry_energy_us[CPUIDLE_STATE_MAX];
 +	int power_gen;
 +
