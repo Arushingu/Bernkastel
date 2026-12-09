@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] usb: core: service HID interrupt endpoints at shortest interval
+
+Adapted from RitzDaCat/experimental-patches (commit 0e74373ee9c12d4931d8f8807093ad3afe61241b,
+kernel/usb-hid-poll/cachyos-7.3/0001-usb-core-service-HID-interrupt-endpoints-at-the-shor.patch)
+for Android 16 GKI 6.12.38 (android16-6.12-2025-09).
+
+Sets endpoint->desc.bInterval = 1 on every interrupt endpoint of a
+USB_CLASS_HID interface during descriptor parsing, before xHCI/EHCI
+builds its endpoint context. That yields the shortest bus-supported
+polling interval: 1 ms (1000 Hz) on Low/Full-Speed USB and 125 us
+(8000 Hz) on High-Speed/SuperSpeed USB.
+
+Drops patch 2 from the upstream series so include/linux/hid.h and
+usbhid.mousepoll/kbpoll/jspoll module parameters remain intact for GKI
+compatibility and manual per-device override if needed.
+
+diff --git a/drivers/usb/core/config.c b/drivers/usb/core/config.c
+index 880d52c..27d22f1 100644
+--- a/drivers/usb/core/config.c
++++ b/drivers/usb/core/config.c
+@@ -332,7 +332,18 @@ static int usb_parse_endpoint(struct device *ddev, int cfgno,
+ 	 */
+ 	i = 0;		/* i = min, j = max, n = default */
+ 	j = 255;
+-	if (usb_endpoint_xfer_int(d)) {
++	if (usb_endpoint_xfer_int(d) &&
++	    ifp->desc.bInterfaceClass == USB_CLASS_HID) {
++		/*
++		 * A HID report waits in its endpoint until the host services
++		 * it, so any interval the device asks for beyond the bus
++		 * minimum is added input or output latency.  Service every
++		 * HID interrupt endpoint at the shortest interval each speed
++		 * can encode: one frame at low and full speed, one microframe
++		 * at high speed and above.
++		 */
++		endpoint->desc.bInterval = 1;
++	} else if (usb_endpoint_xfer_int(d)) {
+ 		i = 1;
+ 		switch (udev->speed) {
+ 		case USB_SPEED_SUPER_PLUS:
