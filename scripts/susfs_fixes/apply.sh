@@ -152,12 +152,13 @@ if am:
         kept_lines.append(line)
     body = body[:am.start(2)] + "".join(kept_lines) + body[am.end(2):]
 
-# 2. Replace bare strncmp() prefix loop with unambiguous namespace prefix
-#    matching plus exact-or-dot matching for ksu_susfs_prefixes[].
+# 2. Replace upstream's ksu_susfs_prefixes loop (bare strncmp or strcmp)
+#    with unambiguous namespace prefix matching plus exact-or-dot matching
+#    for ksu_susfs_prefixes[] (handling both declared and undeclared `p`).
 loop_re = re.compile(
     r"\tif \(ksu_susfs_symbol_hide\)\s*\n"
     r"\t\tfor \((?:const char \* const \*)?p = ksu_susfs_prefixes; \*p; p\+\+\)\s*\n"
-    r"\t\t\tif \(!strncmp\(name, \*p, strlen\(\*p\)\)\)\s*\n"
+    r"\t\t\tif \(!(?:strncmp\(name, \*p, strlen\(\*p\)\)|strcmp\(name, \*p\))\)\s*\n"
     r"\t\t\t\treturn true;",
 )
 has_p = bool(re.search(r"\bconst\s+char\s*\*\s*(?:const\s*)?\*\s*p\s*;", body))
