@@ -1,12 +1,17 @@
 # Bernkastel
 
+[![Build Bernkastel 6.12.38](https://github.com/Arushingu/Bernkastel/actions/workflows/build.yml/badge.svg)](https://github.com/Arushingu/Bernkastel/actions/workflows/build.yml)
+![Kernel 6.12.38 GKI](https://img.shields.io/badge/Kernel-6.12.38_GKI-blue)
+![Arch arm64](https://img.shields.io/badge/Arch-arm64-informational)
+[![License GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-green)](LICENSE)
+
 Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI `6.12.38`** (`android16-6.12-2025-09`, `arm64`) kernel with SukiSU-Nova, SUSFS, BORE, Reflex, NAP, ADIOS, BBRv3, and low-latency tuning.
 
 | Base | Value |
 | :--- | :--- |
 | **Kernel** | Google ACK `common-android16-6.12-2025-09` (`6.12.38`, `arm64`) |
 | **Build** | Bazel/Kleaf, `--lto=none`, `-O2`, `HZ=1000`, `NO_HZ_IDLE`, localversion `-Bernkastel-g<sha7>` |
-| **Target CPU tuning** | ARMv8.2-A (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`, e.g. MT6789/Helio G200; disable `use_mt6789_cpu_opt` on ARMv8.0-only SoCs) |
+| **Target CPU tuning** | ARMv8.2-A (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` + unconditional inline LSE atomics, e.g. MT6789 / Helio G200; disable `use_mt6789_cpu_opt` on ARMv8.0-only SoCs) |
 | **Root & hiding** | SukiSU-Nova HEAD (`builtin` with SUSFS, `main` without), SUSFS (`gki-android16-6.12-dev`), Baseband Guard (BBG), NoMount |
 | **Packaging** | AnyKernel3 zip (repacks the device's existing `boot` image) |
 
@@ -28,7 +33,7 @@ Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI 
 ### Scheduling, CPUFreq & Idle
 - **BORE `7.0.1r2` (testing):** burst-oriented EEVDF/fair scheduler tuning, with per-task state relocated to KABI slot 8 (`scripts/bore_kabi/`) so `task_struct` and `module_layout` CRCs stay KMI-compatible with stock vendor modules.
 - **Reflex `v0.4.0` CPUFreq governor (built-in):** `schedutil` plus a measured fast path for rising load. Measures real demand from `kcpustat` idle time and scales to the Energy Model optimal speed within one tick (`1 ms` at `HZ=1000`) after idle instead of waiting for PELT ramp-up. Built alongside `schedutil` and vendor governors (such as MediaTek `sugov_ext`) so it can be switched live without interfering with vendor boot init.
-- **NAP `v0.6.5-fp` CPU idle governor (default, `rating = 25`):** clean-room pure-integer fixed-point (Q4.12 / Q16) ARM64 implementation of the survival-distribution Neural Adaptive Predictor architecture. Uses 11 features (7 time features with 16-knot piecewise-linear octave embeddings + 4 dense system features), a compact ~4.2 KB/CPU MLP (`16` ReLU hidden units, `16` survival bins) initialized with pretrained mobile prior weights, `O(bins + states)` exact `E + lambda * L` cost minimization, a per-CPU `budget_ppm` latency controller, and masked cross-entropy online SGD deferred to `select()`. Runs safely inside ARM64 `do_idle()` with IRQs disabled (zero FPU/NEON), while keeping `teo` (`rating = 21`) and `menu` (`rating = 20`) built in for live switching.
+- **NAP `v0.6.6-fp` CPU idle governor (default, `rating = 25`):** clean-room pure-integer fixed-point (Q4.12 / Q16) ARM64 implementation of the survival-distribution Neural Adaptive Predictor architecture. Uses 11 features (7 time features with 16-knot piecewise-linear octave embeddings + 4 dense system features), a compact ~4.2 KB/CPU MLP (`16` ReLU hidden units, `16` survival bins) initialized with pretrained mobile prior weights, `O(bins + states)` exact `E + lambda * L` cost minimization, a per-CPU `budget_ppm` latency controller, and masked cross-entropy online SGD deferred to `select()`. Calibrated for MediaTek `mtk_lpm`: evaluates `avoid_ns`, overshoots, and `state_entries` against the actual entered state in `reflect()` (preventing false `lambda` inflation on demoted cluster/SoC states), detects driver-rejected idles (`< 0`) cleanly with `rejected_count`, separates tied DT deep-idle residencies (`max(res_ns, 3 * exit_latency_ns)`), and caps `s2idle` sentinel residencies. Runs safely inside ARM64 `do_idle()` with IRQs disabled (zero FPU/NEON), while keeping `teo` (`rating = 21`) and `menu` (`rating = 20`) built in for live switching.
 - **Low-latency scheduler/timer defaults:** `HZ=1000`, `sysctl_sched_migration_cost=300us`, `CONFIG_PID_IN_CONTEXTIDR=n`, and `CONFIG_WQ_WATCHDOG=n`.
 
 ### Memory, Storage & I/O
@@ -41,7 +46,7 @@ Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI 
 - **TCP & socket latency tuning:** LIFO `accept()` wakeup order, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, `tcp_notsent_lowat=16384`, `netdev_max_backlog=4096`, IPv6 NAT, WireGuard, and CIFS.
 
 ### CPU, Crypto, Input & Drivers
-- **ARM64 codegen & crypto:** MT6789 `-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`, Linux 6.13 4-way interleaved PMULL CRC-32/CRC-32C backport, ARMv8 CE AES-CCM (`CRYPTO_AES_ARM64_CE_CCM`), and NEON bit-sliced AES / NHPoly1305 (`CRYPTO_AES_ARM64_BS`, `CRYPTO_AES_ARM64_NEON_BLK`, `CRYPTO_NHPOLY1305_NEON`).
+- **ARM64 codegen & crypto:** MT6789 `-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` plus unconditional inline ARMv8.1 LSE atomics (`arch/arm64/include/asm/lse.h`, trimming dual LL/SC + runtime `ALTERNATIVE` branches across kernel atomic sites for smaller `.text` and better L1I density), Linux 6.13 4-way interleaved PMULL CRC-32/CRC-32C backport, ARMv8 CE AES-CCM (`CRYPTO_AES_ARM64_CE_CCM`), and NEON bit-sliced AES / NHPoly1305 (`CRYPTO_AES_ARM64_BS`, `CRYPTO_AES_ARM64_NEON_BLK`, `CRYPTO_NHPOLY1305_NEON`).
 - **Low-latency input:** async RCU `evdev` client reclaim and minimum USB HID interrupt endpoint polling (`bInterval = 1`: `1 ms` / 1000 Hz on Low/Full-Speed USB, `125 us` / 8000 Hz on High/SuperSpeed USB).
 - **Extra built-in drivers:** native `NTFS3` (LZX/XPRESS + POSIX ACL) and Xbox/Nintendo/Logitech/HID gamepad force-feedback & controller support.
 
@@ -68,7 +73,7 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 | | `use_nomount` | `true` | NoMount metamodule integration |
 | **Sched / CPUFreq / Idle** | `use_bore` | `true` | BORE `7.0.1r2` CPU scheduler (KABI-safe) |
 | | `use_reflex` | `true` | Reflex `v0.4.0` built-in CPUFreq governor |
-| | `cpuidle_governor` | `nap` | Default CPU idle governor: `nap` (ARM64 fixed-point NN, `rating=25`), `teo` (`rating=21`), or `stock` (`menu`) |
+| | `cpuidle_governor` | `nap` | Default CPU idle governor: `nap` (`v0.6.6-fp` ARM64 fixed-point NN, `rating=25`), `teo` (`rating=21`), or `stock` (`menu`) |
 | **I/O & Memory** | `use_adios` | `true` | ADIOS `4.0.0-rc1` I/O scheduler + auto `blk-wbt` disable |
 | | `use_adios_default` | `true` | Set ADIOS as default MQ I/O scheduler |
 | | `use_mthp_64k` | `true` | Enable 64 KB anonymous mTHP by default (`ARM64_CONTPTE`) |
@@ -78,7 +83,7 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 | | `use_low_latency_tweaks` | `true` | No CONTEXTIDR/`wq_watchdog`, CRC32 PMULL, VM/VFS/sched defaults, `evdev` RCU, `dm-crypt` |
 | | `use_net_enhance` | `true` | BBRv3 (`bbr3`) + `fq` defaults, TCP low-latency, CAKE/PIE, IPv6 NAT, WireGuard, CIFS |
 | | `use_lifo_accept` | `true` | LIFO `accept()` wakeup order |
-| | `use_mt6789_cpu_opt` | `true` | `-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` (ARMv8.2+ only) |
+| | `use_mt6789_cpu_opt` | `true` | `-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` + inline LSE atomics (ARMv8.2+ only) |
 | **Input & Drivers** | `use_usb_hid_poll` | `true` | Minimum USB HID polling interval (`1 ms` FS / `125 us` HS) |
 | | `use_extra_drivers` | `true` | Built-in `NTFS3` + Xbox/Nintendo/Logitech/HID gamepad FF drivers |
 | **Containers & Fixes** | `use_droidspaces` | `true` | Droidspaces container kernel config |
@@ -95,6 +100,41 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 1. Confirm the device runs **Android 16 GKI `6.12.38`** (`2025-09` SPL) and back up the stock `boot` image.
 2. Flash `Bernkastel-SukiSU-<ver>-6.12.38-AnyKernel3.zip` in a custom recovery or kernel flasher, then reboot.
 3. Install the matching SukiSU-Nova manager APK.
+
+### NAP `v0.6.6-fp` Benchmarks & On-Device Telemetry
+
+Held-out 10,000-idle C simulation comparing the fixed-point ARM64 NAP governor against Linux 6.12 `teo` across an 8-state mobile idle table (lower is better for all three metrics):
+
+| Workload | `teo` (Overshoot / Avg Lat / Energy) | `nap` (Overshoot / Avg Lat / Energy) |
+| :--- | :---: | :---: |
+| 90fps Gaming | `2.9%` / `2.3 us` / `944.9` | `1.7%` / `2.0 us` / `338.9` |
+| UI Scroll & Touch | `8.4%` / `41.3 us` / `1009.4` | `3.5%` / `16.8 us` / `151.1` |
+| Busy-Correlated Bimodal | `12.0%` / `104.8 us` / `844.6` | `4.8%` / `16.3 us` / `171.1` |
+| Audio / HID IRQ Stream | `0.6%` / `0.9 us` / `491.7` | `0.3%` / `0.5 us` / `490.8` |
+| Deep Background Sleep | `17.6%` / `429.0 us` / `41.7` | `15.3%` / `210.5 us` / `34.5` |
+| Regime Shifts | `5.2%` / `91.5 us` / `92.2` | `4.9%` / `51.4 us` / `50.8` |
+
+Under an adversarial Poisson arrival stream, NAP cuts overshoot from `28.7%` to `4.2%` and average avoidable wakeup latency by `7.3x` (`24.0 us` -> `3.3 us`). On a live **MT6789 / Helio G200** (`mtk_lpm` 8-state `WFI`..`s2idle` table), NAP recorded `0.9%` overshoot (`9 permil`), `5.8 us` average avoidable latency, and `25%` short-circuit rate across `9.6M` idle selections.
+
+### Post-Flash Verification Cheatsheet
+
+Run after booting to verify that the compiled kernel stack and runtime governors are active:
+
+```sh
+# Kernel banner, CPUIdle, CPUFreq, TCP congestion + qdisc, block I/O scheduler, 64 KB mTHP
+su -c 'uname -a; \
+  echo "cpuidle: $(cat /sys/devices/system/cpu/cpuidle/current_governor)"; \
+  echo "cpufreq: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor) [$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors)]"; \
+  echo "net:     $(sysctl -n net.ipv4.tcp_congestion_control) / $(sysctl -n net.core.default_qdisc)"; \
+  echo "mthp64k: $(cat /sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled)"'
+
+# Active block I/O schedulers (ADIOS default) and ARM64 NEON crypto drivers
+su -c 'for q in /sys/block/sd*/queue/scheduler /sys/block/mmcblk*/queue/scheduler; do [ -r "$q" ] && echo "$q: $(cat "$q")"; done; \
+  grep -E "^driver[[:space:]]*:[[:space:]]*.*(neonbs|nhpoly1305-neon)" /proc/crypto'
+
+# Confirm SUSFS hides ksu_/susfs_ symbols without breaking core kernel symbols
+su -c 'grep -cE " (ksu_|susfs_)" /proc/kallsyms; grep -E " (get_task_mm|generic_handle_irq)$" /proc/kallsyms'
+```
 
 ### Inspecting & Tuning the NAP CPUIdle Governor
 When `cpuidle_governor` is set to `nap` (default), `nap` activates automatically at boot while keeping `teo` and `menu` available for live comparison:
@@ -128,6 +168,14 @@ su -c 'head -n 1 /sys/devices/system/cpu/cpufreq/reflex/*'
 
 > [!NOTE]
 > Switching away from vendor `sugov_ext` keeps standard Android `uclamp` hints, thermal frequency caps, and the ARM Energy Model working, while bypassing vendor-private `sugov_ext` hooks (such as direct MediaTek FPSGO governor callbacks). To return to stock behavior immediately, write `sugov_ext` back to `scaling_governor`.
+
+### Recovery & Rollback
+
+If a build fails to boot or causes instability, restore the stock `boot` image immediately:
+
+1. Boot into **fastboot** (or custom recovery) and verify the active slot on A/B devices (`fastboot getvar current-slot`).
+2. Flash the previously backed-up stock `boot` image to the active slot (`fastboot flash boot_a stock_boot.img` or `fastboot flash boot_b stock_boot.img`, or `fastboot flash boot stock_boot.img` on A-only devices).
+3. Reboot (`fastboot reboot`). Because AnyKernel3 only repacks the `boot` image and leaves `vendor_boot`, `init_boot`, and system partitions untouched, restoring stock `boot` reverts the device completely.
 
 ### KMI Preservation Notes
 Several stock options intentionally remain unchanged to avoid breaking MODVERSIONS CRCs with stock vendor modules:
