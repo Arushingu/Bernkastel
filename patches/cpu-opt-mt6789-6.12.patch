@@ -1,25 +1,54 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] arm64: tune kernel codegen for MT6789 (Cortex-A76/A55, ARMv8.2-A)
+Subject: [PATCH] arm64: tune codegen and unconditional LSE atomics for MT6789
 
 Compile C code for the common ISA subset supported by both Cortex-A76
 (0xd0b) and Cortex-A55 (0xd05) on MT6789 (-march=armv8.2-a+lse+crc+rcpc)
 and tune instruction scheduling for Cortex-A76 (-mtune=cortex-a76).
 
-Keeps -mbranch-protection=pac-ret in HINT space (armv8.2-a does not
-enable ARMv8.3 non-HINT PAC instructions) and preserves ARM64_ASM_ARCH
-so privileged inline assembly continues to assemble normally. Does not
-alter struct layouts or GKI KMI symbols, but requires ARMv8.2-A CPUs
-with LSE, CRC32, and LRCPC support.
+Also emit ARMv8.1 LSE atomics unconditionally in arch/arm64/include/asm/lse.h
+(while keeping !defined(BUILD_FIPS140_KO) intact) instead of emitting dual
+LSE/LL-SC paths with runtime ALTERNATIVE patching at every atomic_*,
+cmpxchg, refcount, and percpu call site. This trims kernel .text and
+improves L1I cache density on Cortex-A55/A76 without altering struct
+layouts or GKI KMI symbols. Requires ARMv8.2-A CPUs with LSE, CRC32,
+and LRCPC support.
 
+diff --git a/arch/arm64/Makefile b/arch/arm64/Makefile
+index 3895cb7..e6094f7 100644
 --- a/arch/arm64/Makefile
 +++ b/arch/arm64/Makefile
-@@ -117,6 +117,9 @@ ifdef asm-arch
- KBUILD_CFLAGS	+= -Wa,-march=$(asm-arch) \
+@@ -118,6 +118,9 @@ KBUILD_CFLAGS	+= -Wa,-march=$(asm-arch) \
  		   -DARM64_ASM_ARCH='"$(asm-arch)"'
  endif
-+
+ 
 +KBUILD_CFLAGS	+= $(call cc-option,-march=armv8.2-a+lse+crc+rcpc) \
 +		   $(call cc-option,-mtune=cortex-a76)
- 
++
  ifeq ($(CONFIG_SHADOW_CALL_STACK), y)
  KBUILD_CFLAGS	+= -ffixed-x18
+ KBUILD_RUSTFLAGS += -Zfixed-x18
+diff --git a/arch/arm64/include/asm/lse.h b/arch/arm64/include/asm/lse.h
+index 4e50768..0b2dfc1 100644
+--- a/arch/arm64/include/asm/lse.h
++++ b/arch/arm64/include/asm/lse.h
+@@ -16,16 +16,10 @@
+ #include <asm/atomic_lse.h>
+ #include <asm/cpucaps.h>
+ 
+-#define __lse_ll_sc_body(op, ...)					\
+-({									\
+-	alternative_has_cap_likely(ARM64_HAS_LSE_ATOMICS) ?		\
+-		__lse_##op(__VA_ARGS__) :				\
+-		__ll_sc_##op(__VA_ARGS__);				\
+-})
+-
+-/* In-line patching at runtime */
+-#define ARM64_LSE_ATOMIC_INSN(llsc, lse)				\
+-	ALTERNATIVE(llsc, __LSE_PREAMBLE lse, ARM64_HAS_LSE_ATOMICS)
++/* Emit hardware LSE atomics unconditionally on ARMv8.2-A+ (MT6789) */
++#define __lse_ll_sc_body(op, ...)		__lse_##op(__VA_ARGS__)
++
++#define ARM64_LSE_ATOMIC_INSN(llsc, lse)	__LSE_PREAMBLE lse
+ 
+ #else	/* CONFIG_ARM64_LSE_ATOMICS */
+ 
