@@ -92,11 +92,15 @@ on:
         required: false
         type: boolean
         default: true
-      use_teo_cpuidle:
-        description: "Prefer TEO CPU idle governor over menu by default"
+      cpuidle_governor:
+        description: "Default CPU idle governor (nap = ARM64 fixed-point NN, teo = TEO, stock = menu)"
         required: false
-        type: boolean
-        default: true
+        type: choice
+        default: "nap"
+        options:
+          - nap
+          - teo
+          - stock
       use_reflex:
         description: "Add Reflex v0.4.0 CPUFreq governor (built-in, Energy Model fast-ramp)"
         required: false
@@ -329,7 +333,7 @@ jobs:
           echo "No mem harden : ${{ inputs.disable_mem_hardening }} (reduced security when true)"
           echo "MT6789 opt    : ${{ inputs.use_mt6789_cpu_opt }}"
           echo "64 KB mTHP    : ${{ inputs.use_mthp_64k }}"
-          echo "TEO cpuidle   : ${{ inputs.use_teo_cpuidle }}"
+          echo "CPUIdle gov   : ${{ inputs.cpuidle_governor }}"
           echo "Reflex gov    : ${{ inputs.use_reflex }}"
           echo "USB HID poll  : ${{ inputs.use_usb_hid_poll }}"
           echo "Droidspaces   : ${{ inputs.use_droidspaces }}"
@@ -1272,19 +1276,35 @@ jobs:
             || mthp_fail "64 KB mTHP default missing"
           echo "64 KB anonymous mTHP default enabled"
 
-      - name: Set TEO as default CPU idle governor
-        if: inputs.use_teo_cpuidle
+      - name: Configure default CPU idle governor
+        if: inputs.cpuidle_governor != 'stock'
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
-          teo_fail() { echo "::error::$1"; exit 1; }
+          idle_fail() { echo "::error::$1"; exit 1; }
 
           apply_patch_once "$GITHUB_WORKSPACE/patches/cpuidle-teo-default-6.12.patch" \
             drivers/cpuidle/governors/teo.c '^[[:space:]]*\.rating =[[:space:]]*21,' "TEO cpuidle"
           grep -Eq '^[[:space:]]*\.rating =[[:space:]]*21,' drivers/cpuidle/governors/teo.c \
-            || teo_fail "TEO cpuidle rating bump missing"
-          echo "TEO set as default CPU idle governor"
+            || idle_fail "TEO cpuidle rating bump missing"
+          kconfig_set CONFIG_CPU_IDLE_GOV_TEO y
+
+          if [ "${{ inputs.cpuidle_governor }}" = "nap" ]; then
+            apply_patch_once "$GITHUB_WORKSPACE/patches/cpuidle-nap-arm64-6.12.patch" \
+              drivers/cpuidle/governors/nap/nap.c 'NAP_VERSION' "ARM64 fixed-point NAP cpuidle"
+            kconfig_set CONFIG_CPU_IDLE_GOV_NAP y
+
+            [ -f drivers/cpuidle/governors/nap/nap.c ] || idle_fail "nap.c missing"
+            [ -f drivers/cpuidle/governors/nap/nap_weights.h ] || idle_fail "nap_weights.h missing"
+            grep -q 'CONFIG_CPU_IDLE_GOV_NAP' drivers/cpuidle/governors/Makefile \
+              || idle_fail "nap missing from cpuidle governors Makefile"
+            grep -q '^CONFIG_CPU_IDLE_GOV_NAP=y$' "$DEFCONFIG" \
+              || idle_fail "CONFIG_CPU_IDLE_GOV_NAP missing"
+            echo "ARM64 fixed-point NAP set as default CPU idle governor (rating=25; TEO=21, menu=20)"
+          else
+            echo "TEO set as default CPU idle governor (rating=21; menu=20)"
+          fi
 
       - name: Add Reflex v0.4.0 CPUFreq governor
         if: inputs.use_reflex
@@ -1605,11 +1625,18 @@ jobs:
               FAIL=1
             }
           fi
-          if [ "${{ inputs.use_teo_cpuidle }}" = "true" ]; then
+          if [ "${{ inputs.cpuidle_governor }}" != "stock" ]; then
             require CONFIG_CPU_IDLE_GOV_TEO y
             grep -Eq '^[[:space:]]*\.rating =[[:space:]]*21,' \
               "$KERNEL_ROOT/common/drivers/cpuidle/governors/teo.c" || {
               echo "::error::TEO cpuidle default patch is missing"
+              FAIL=1
+            }
+          fi
+          if [ "${{ inputs.cpuidle_governor }}" = "nap" ]; then
+            require CONFIG_CPU_IDLE_GOV_NAP y
+            [ -f "$KERNEL_ROOT/common/drivers/cpuidle/governors/nap/nap.c" ] || {
+              echo "::error::NAP cpuidle governor source is missing"
               FAIL=1
             }
           fi
@@ -1979,7 +2006,7 @@ jobs:
             echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
             echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) |"
             echo "| Low-latency / zstd 1.5.6 | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` |"
-            echo "| MT6789 CPU opt / 64 KB mTHP / TEO cpuidle / Reflex | \`${{ inputs.use_mt6789_cpu_opt }}\` / \`${{ inputs.use_mthp_64k }}\` / \`${{ inputs.use_teo_cpuidle }}\` / \`${{ inputs.use_reflex }}\` |"
+            echo "| MT6789 CPU opt / 64 KB mTHP / CPUIdle / Reflex | \`${{ inputs.use_mt6789_cpu_opt }}\` / \`${{ inputs.use_mthp_64k }}\` / \`${{ inputs.cpuidle_governor }}\` / \`${{ inputs.use_reflex }}\` |"
             echo "| Hardening off (init_alloc / CPU mitig. / mem) | \`${{ inputs.disable_init_on_alloc }}\` / \`${{ inputs.disable_cpu_mitigations }}\` / \`${{ inputs.disable_mem_hardening }}\` |"
             echo "| BBG / Droidspaces / NTSync / Extra drivers / USB HID poll | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` / \`${{ inputs.use_extra_drivers }}\` / \`${{ inputs.use_usb_hid_poll }}\` |"
             echo "| Network (BBRv3+fq) / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
