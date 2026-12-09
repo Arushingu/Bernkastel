@@ -1,6 +1,6 @@
 # Bernkastel
 
-Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI `6.12.38`** (`android16-6.12-2025-09`, `arm64`) kernel with SukiSU-Nova, SUSFS, BORE, Reflex, ADIOS, BBRv3, and low-latency tuning.
+Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI `6.12.38`** (`android16-6.12-2025-09`, `arm64`) kernel with SukiSU-Nova, SUSFS, BORE, Reflex, NAP, ADIOS, BBRv3, and low-latency tuning.
 
 | Base | Value |
 | :--- | :--- |
@@ -28,7 +28,7 @@ Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI 
 ### Scheduling, CPUFreq & Idle
 - **BORE `7.0.1r2` (testing):** burst-oriented EEVDF/fair scheduler tuning, with per-task state relocated to KABI slot 8 (`scripts/bore_kabi/`) so `task_struct` and `module_layout` CRCs stay KMI-compatible with stock vendor modules.
 - **Reflex `v0.4.0` CPUFreq governor (built-in):** `schedutil` plus a measured fast path for rising load. Measures real demand from `kcpustat` idle time and scales to the Energy Model optimal speed within one tick (`1 ms` at `HZ=1000`) after idle instead of waiting for PELT ramp-up. Built alongside `schedutil` and vendor governors (such as MediaTek `sugov_ext`) so it can be switched live without interfering with vendor boot init.
-- **TEO CPU idle governor:** bumped above `menu` (`rating = 21`) as the default cpuidle governor while keeping `menu` available.
+- **NAP `v0.6.5-fp` CPU idle governor (default, `rating = 25`):** clean-room pure-integer fixed-point (Q4.12 / Q16) ARM64 implementation of the survival-distribution Neural Adaptive Predictor architecture. Uses 11 features (7 time features with 16-knot piecewise-linear octave embeddings + 4 dense system features), a compact ~4.2 KB/CPU MLP (`16` ReLU hidden units, `16` survival bins) initialized with pretrained mobile prior weights, `O(bins + states)` exact `E + lambda * L` cost minimization, a per-CPU `budget_ppm` latency controller, and masked cross-entropy online SGD deferred to `select()`. Runs safely inside ARM64 `do_idle()` with IRQs disabled (zero FPU/NEON), while keeping `teo` (`rating = 21`) and `menu` (`rating = 20`) built in for live switching.
 - **Low-latency scheduler/timer defaults:** `HZ=1000`, `sysctl_sched_migration_cost=300us`, `CONFIG_PID_IN_CONTEXTIDR=n`, and `CONFIG_WQ_WATCHDOG=n`.
 
 ### Memory, Storage & I/O
@@ -68,7 +68,7 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 | | `use_nomount` | `true` | NoMount metamodule integration |
 | **Sched / CPUFreq / Idle** | `use_bore` | `true` | BORE `7.0.1r2` CPU scheduler (KABI-safe) |
 | | `use_reflex` | `true` | Reflex `v0.4.0` built-in CPUFreq governor |
-| | `use_teo_cpuidle` | `true` | Prefer TEO over `menu` as default cpuidle governor |
+| | `cpuidle_governor` | `nap` | Default CPU idle governor: `nap` (ARM64 fixed-point NN, `rating=25`), `teo` (`rating=21`), or `stock` (`menu`) |
 | **I/O & Memory** | `use_adios` | `true` | ADIOS `4.0.0-rc1` I/O scheduler + auto `blk-wbt` disable |
 | | `use_adios_default` | `true` | Set ADIOS as default MQ I/O scheduler |
 | | `use_mthp_64k` | `true` | Enable 64 KB anonymous mTHP by default (`ARM64_CONTPTE`) |
@@ -95,6 +95,22 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 1. Confirm the device runs **Android 16 GKI `6.12.38`** (`2025-09` SPL) and back up the stock `boot` image.
 2. Flash `Bernkastel-SukiSU-<ver>-6.12.38-AnyKernel3.zip` in a custom recovery or kernel flasher, then reboot.
 3. Install the matching SukiSU-Nova manager APK.
+
+### Inspecting & Tuning the NAP CPUIdle Governor
+When `cpuidle_governor` is set to `nap` (default), `nap` activates automatically at boot while keeping `teo` and `menu` available for live comparison:
+
+```sh
+# Confirm active governor and live neural/controller counters
+su -c 'cat /sys/devices/system/cpu/cpuidle/current_governor /sys/devices/system/cpu/nap/version /sys/devices/system/cpu/nap/backend'
+su -c 'cat /sys/devices/system/cpu/nap/stats'
+
+# Optional: tighten latency budget (default 4000 ppm; lower = faster wakeup, higher = deeper sleep)
+su -c 'echo 2500 > /sys/devices/system/cpu/nap/budget_ppm'
+
+# Switch live between nap and teo at any time
+su -c 'echo teo > /sys/devices/system/cpu/cpuidle/current_governor'
+su -c 'echo nap > /sys/devices/system/cpu/cpuidle/current_governor'
+```
 
 ### Switching to the Reflex CPUFreq Governor
 On MediaTek devices, vendor init normally selects `sugov_ext` at boot. Because `reflex` is compiled in alongside `sugov_ext`, it can be tested live and reverted at any time:
@@ -126,7 +142,7 @@ Several stock options intentionally remain unchanged to avoid breaking MODVERSIO
 
 - [SukiSU-Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)
 - [SUSFS](https://gitlab.com/simonpunk/susfs4ksu)
-- [BORE Scheduler](https://github.com/firelzrd/bore-scheduler), [Reflex CPUFreq](https://github.com/firelzrd/reflex) & [ADIOS](https://github.com/firelzrd/adios)
+- [BORE Scheduler](https://github.com/firelzrd/bore-scheduler), [Reflex CPUFreq](https://github.com/firelzrd/reflex), [NAP CPUIdle](https://github.com/firelzrd/nap) & [ADIOS](https://github.com/firelzrd/adios)
 - [WildKernels / AnyKernel3](https://github.com/WildKernels/AnyKernel3) & [LingLuo17/AnyKernel3](https://github.com/LingLuo17/AnyKernel3)
 - [CachyOS](https://github.com/CachyOS), [RitzDaCat/experimental-patches](https://github.com/RitzDaCat/experimental-patches), [Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS), [NoMount](https://github.com/maxsteeel/nomount), [Baseband Guard](https://github.com/vc-teahouse/Baseband-guard)
 
