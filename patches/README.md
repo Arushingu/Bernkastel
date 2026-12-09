@@ -20,6 +20,8 @@ matching workflow inputs. They are only applied to
 | `cpu-opt-mt6789-6.12.patch` | Local `arch/arm64/Makefile` tuning for MT6789 Cortex-A76/A55 (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`; requires ARMv8.2-A CPUs with LSE, CRC32, and LRCPC) | `99c7e01e49d4ec10ad12b6e27956c2e345af2abd033228b4f3f2001961363625` |
 | `mthp-64k-default-6.12.patch` | Local `mm/huge_memory.c` default enabling 64 KB anonymous mTHP (`always`) on 4 KB-page ARM64 (`ARM64_CONTPTE`) while keeping 2 MB THP on `inherit` (`madvise`) | `165c09599b7e101cc7a35c59ac02a16f79b6b94e52d7e6d58dc92d442fea54a8` |
 | `cpuidle-teo-default-6.12.patch` | Local `drivers/cpuidle/governors/teo.c` rating bump (`19` -> `21`) so TEO is selected over `menu` (`20`) by default | `67d4f2df3d3f3a0cc19a5e0ba111953f15962262994e41ae0e5087f7863d6b2c` |
+| `cpufreq-reflex-0.4.0-6.12.patch` | Reflex `v0.4.0` built-in CPUFreq governor by Masahito S ([firelzrd/reflex](https://github.com/firelzrd/reflex), commit `f0a6678e5ffa0a03040071008ff03ad7eff3170c`), adapted as built-in (`bool`) without modular `EXPORT_SYMBOL_GPL` changes for GKI 6.12 KMI safety | `e7b410cb09b7ff8776091065fe24247a535591e8259e2ce74d185c89526481fb` |
+| `usb-hid-min-poll-6.12.patch` | USB core minimum HID polling interval patch from [RitzDaCat/experimental-patches](https://github.com/RitzDaCat/experimental-patches) (commit `0e74373ee9c12d4931d8f8807093ad3afe61241b`, `0001-usb-core-service-HID-interrupt-endpoints-at-the-shor.patch`), rebased cleanly onto ACK 6.12.38 | `a0c78e601dd4538d23255a4f1d1410b2e7c596b18c2cc3d09e5c40d03ac4de6d` |
 | `bbrv3-gki-6.12.patch` | KMI-preserving Google BBRv3 (`bbr3`) port adapted from [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS) (`feat/bbrv3`, commit `dd16d6fdbb1f`) with `GFP_ATOMIC` init, OOM NULL guards, `resolve_btfids` kfunc deduplication, and `CONFIG_DEFAULT_BBR3` Kconfig support | `465fa05efaa7eb08b8cba80052e52edd2a9791b48538f7fde4dfa1b132e6f1f4` |
 | `tcp-low-latency-6.12.patch` | Local `net/ipv4/tcp_ipv4.c` and `net/core/hotdata.c` defaults: `tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, and `netdev_max_backlog=4096` | `acaae2261b5b66262aac904e77afb9f86db465a837dd709c91dbb7faf6fec642` |
 | `vm-sched-low-latency-6.12.patch` | Local KMI-safe VM, VFS, and scheduler defaults: THP `defrag=defer+madvise`, MGLRU `lru_gen_min_ttl=HZ` (1000 ms), `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, and `sysctl_sched_migration_cost=300us` | `60122c8bb162bd2d17256d47d13a19b20afc881c02716b49fd2521e60eb59b83` |
@@ -81,6 +83,21 @@ matching workflow inputs. They are only applied to
 - `cpuidle-teo-default-6.12.patch` selects `teo` over `menu` by default
   without removing `menu`; it remains overridable via sysfs or
   `cpuidle.governor=menu`.
+- `cpufreq-reflex-0.4.0-6.12.patch` adds Masahito S's Reflex `v0.4.0`
+  governor as a built-in (`bool`) option alongside `schedutil` and vendor
+  governors (`sugov_ext`). Making it built-in removes the need for new
+  `EXPORT_SYMBOL_GPL` entries across core kernel files (including
+  `kernel/sched/cpufreq.c`, which already exports
+  `cpufreq_this_cpu_can_update` on ACK 6.12) and leaves all kernel structs
+  untouched. It reads the ARM Energy Model when registered and falls back
+  to a cube-law model otherwise.
+- `usb-hid-min-poll-6.12.patch` sets `endpoint->desc.bInterval = 1` on
+  `USB_CLASS_HID` interrupt endpoints during descriptor parsing in
+  `drivers/usb/core/config.c` (`1 ms` / 1000 Hz at Low/Full-Speed,
+  `125 us` / 8000 Hz at High/SuperSpeed). Patch 2 of the upstream series is
+  omitted so `include/linux/hid.h` and `usbhid.mousepoll`/`kbpoll`/`jspoll`
+  parameters remain intact. Disable `use_usb_hid_poll` if a quirky
+  low-speed USB HID device or crowded hub misbehaves at 1 ms polling.
 - `bbrv3-gki-6.12.patch` registers Google BBRv3 as `"bbr3"` alongside
   in-tree BBR v1 (`"bbr"`) without touching any shared kernel header or
   struct (`ICSK_CA_PRIV_SIZE` stays 104 bytes; `struct bbr` is

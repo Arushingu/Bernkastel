@@ -1,56 +1,134 @@
 # Bernkastel
 
-Personal GitHub Actions workflow for building an Android 16 GKI `6.12.38` (`android16-6.12-2025-09`) kernel with SukiSU-Nova.
+Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI `6.12.38`** (`android16-6.12-2025-09`, `arm64`) kernel with SukiSU-Nova, SUSFS, BORE, Reflex, ADIOS, BBRv3, and low-latency tuning.
+
+| Base | Value |
+| :--- | :--- |
+| **Kernel** | Google ACK `common-android16-6.12-2025-09` (`6.12.38`, `arm64`) |
+| **Build** | Bazel/Kleaf, `--lto=none`, `-O2`, `HZ=1000`, `NO_HZ_IDLE`, localversion `-Bernkastel-g<sha7>` |
+| **Target CPU tuning** | ARMv8.2-A (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`, e.g. MT6789/Helio G200; disable `use_mt6789_cpu_opt` on ARMv8.0-only SoCs) |
+| **Root & hiding** | SukiSU-Nova HEAD (`builtin` with SUSFS, `main` without), SUSFS (`gki-android16-6.12-dev`), Baseband Guard (BBG), NoMount |
+| **Packaging** | AnyKernel3 zip (repacks the device's existing `boot` image) |
 
 > [!CAUTION]
-> **Use at your own risk.** This repo exists for personal use. Flashing a custom kernel can bootloop, corrupt data, or brick your device. Always back up your stock `boot` image before flashing. I am **not responsible** if this kernel bricks, damages, or breaks your Android device in any way.
+> **Use at your own risk.** Flashing a custom kernel can bootloop, corrupt data, or brick a device. Always back up the stock `boot` image before flashing. No responsibility is accepted for any device damage or data loss.
 
 > [!WARNING]
-> **Reduced kernel security by default.** To prioritize raw low-latency performance, the default workflow toggles disable several stock Android kernel hardening features and CPU mitigations:
-> - `disable_cpu_mitigations`: defaults `mitigations=off` and `kpti=off` (disables Spectre v2, Spectre v4/SSBD, Spectre-BHB, and KPTI side-channel isolation).
-> - `disable_mem_hardening`: disables kernel UBSAN (`CONFIG_UBSAN=n`) and automatic kernel stack zeroing (`CONFIG_INIT_STACK_NONE=y`), bypasses SLUB freelist hardening and randomization (`mm/slub.c`), `hardened_usercopy`, and `KASAN_HW_TAGS`, disables KFENCE sampling (`CONFIG_KFENCE_SAMPLE_INTERVAL=0`), and enables slab merging (`CONFIG_SLAB_MERGE_DEFAULT=y`).
+> **Reduced kernel security by default.** To prioritize low latency, three default workflow toggles disable stock Android kernel mitigations and runtime hardening:
+> - `disable_cpu_mitigations`: defaults `mitigations=off` and `kpti=off` (disables Spectre v2, Spectre v4/SSBD, Spectre-BHB, and KPTI).
+> - `disable_mem_hardening`: disables kernel UBSAN (`CONFIG_UBSAN=n`) and automatic stack zeroing (`CONFIG_INIT_STACK_NONE=y`), bypasses SLUB freelist hardening/randomization (`mm/slub.c`), `hardened_usercopy`, and `KASAN_HW_TAGS`, disables KFENCE sampling (`CONFIG_KFENCE_SAMPLE_INTERVAL=0`), and enables slab merging (`CONFIG_SLAB_MERGE_DEFAULT=y`).
 > - `disable_init_on_alloc`: disables `CONFIG_INIT_ON_ALLOC_DEFAULT_ON` (newly allocated heap pages/objects are not zeroed by default).
 >
-> All bypasses keep GKI 6.12 KMI structs and symbols intact, and any of them can be turned off individually before triggering a build if stock Android kernel hardening is desired.
+> All bypasses keep GKI 6.12 KMI structs and exported symbols intact, and each toggle can be turned off individually before triggering a build.
 
-## What's in it
+---
 
-- **Base:** Google ACK `common-android16-6.12-2025-09` (`6.12.38`, `arm64`, `HZ=1000`, `--lto=none`)
-- **Root & hiding:** SukiSU-Nova HEAD (`builtin` branch when SUSFS is on, `main` when off), SUSFS (`gki-android16-6.12-dev` HEAD), Baseband Guard (BBG), NoMount
-- **Schedulers & patches (testing):**
-  - BORE `7.0.1r2` CPU scheduler (state relocated to KABI slot 8 to keep GKI kABI intact)
-  - ADIOS `4.0.0-rc1` I/O scheduler (default MQ scheduler with automatic `blk-wbt` disable on attach; BFQ/mq-deadline fallback when `use_adios_default` is off)
-  - LIFO `accept()` wakeup order, shmem/tmpfs THP `ADVISE` default, 64 KB anonymous mTHP default (`ARM64_CONTPTE`, 16x TLB reach), THP `defer+madvise` defrag, TEO default CPU idle governor, ZRAM `lz4` default
-  - MT6789 (Cortex-A76/A55) CPU codegen tuning (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`; disable `use_mt6789_cpu_opt` on older ARMv8.0 hardware), Linux 6.13 ARM64 4-way PMULL CRC-32/CRC-32C backport (`crc32-glue.c`), and ARM64 NEON crypto (`CRYPTO_AES_ARM64_BS`, `CRYPTO_AES_ARM64_NEON_BLK`, `CRYPTO_NHPOLY1305_NEON`)
-  - KMI-safe low-latency and VM/VFS/scheduler tweaks (`CONFIG_PID_IN_CONTEXTIDR=n`, `CONFIG_WQ_WATCHDOG=n`, `page_cluster=0`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, MGLRU `min_ttl_ms=1000`, `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, `sched_migration_cost=300us`, async RCU `evdev` reclaim, `dm-crypt` workqueue bypass) and `lib/zstd` `1.5.6`
-  - Optional KMI-safe hardening and CPU mitigation bypasses (`disable_init_on_alloc`, `disable_cpu_mitigations`, `disable_mem_hardening`; see security warning above)
-  - CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain
-- **Containers, networking & drivers:** Droidspaces (`SYSVIPC`, `IPC_NS`, `PID_NS`, `USER_NS`, `MACVLAN`, `DEVTMPFS`, netfilter/IPSet; `CONFIG_CGROUP_PIDS` stays off to avoid breaking GKI 6.12 kABI), NTSync, KMI-preserving **BBRv3 (`bbr3`)** default (alongside BBR v1) + `fq` default qdisc, TCP/backlog low-latency defaults (`tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, `tcp_notsent_lowat=16384`, `netdev_max_backlog=4096`), ARMv8 CE AES-CCM (`CRYPTO_AES_ARM64_CE_CCM`), `fq_codel`/`cake`/`pie`/`fq_pie`, IPv6 NAT, WireGuard, CIFS, and optional extra built-in drivers (`use_extra_drivers`: native `NTFS3` with LZX/XPRESS + Xbox/Nintendo/Logitech/HID gamepad rumble & controllers)
+## Feature Stack
 
-Details and checksums for the vendored patches live in [patches/README.md](patches/README.md).
+### Scheduling, CPUFreq & Idle
+- **BORE `7.0.1r2` (testing):** burst-oriented EEVDF/fair scheduler tuning, with per-task state relocated to KABI slot 8 (`scripts/bore_kabi/`) so `task_struct` and `module_layout` CRCs stay KMI-compatible with stock vendor modules.
+- **Reflex `v0.4.0` CPUFreq governor (built-in):** `schedutil` plus a measured fast path for rising load. Measures real demand from `kcpustat` idle time and scales to the Energy Model optimal speed within one tick (`1 ms` at `HZ=1000`) after idle instead of waiting for PELT ramp-up. Built alongside `schedutil` and vendor governors (such as MediaTek `sugov_ext`) so it can be switched live without interfering with vendor boot init.
+- **TEO CPU idle governor:** bumped above `menu` (`rating = 21`) as the default cpuidle governor while keeping `menu` available.
+- **Low-latency scheduler/timer defaults:** `HZ=1000`, `sysctl_sched_migration_cost=300us`, `CONFIG_PID_IN_CONTEXTIDR=n`, and `CONFIG_WQ_WATCHDOG=n`.
+
+### Memory, Storage & I/O
+- **ADIOS `4.0.0-rc1` (testing):** default multi-queue I/O scheduler with automatic `blk-wbt` disable on attach/detach (`adios-disable-wbt-6.12.patch`, matching BFQ); falls back to BFQ (SQ) / `mq-deadline` (MQ) when `use_adios_default` is off.
+- **64 KB anonymous mTHP + THP defaults:** enables 64 KB anonymous mTHP (`always`) via ARM64 contiguous PTEs (`ARM64_CONTPTE`, 16x TLB reach), sets THP defrag to `defer+madvise`, and defaults shmem/tmpfs THP to `ADVISE`.
+- **VM & ZRAM tuning:** ZRAM `lz4` default with `page_cluster=0`, MGLRU `lru_gen_min_ttl=1000ms`, `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, `dm-crypt` workqueue bypass, and `lib/zstd` `1.5.6`.
+
+### Networking
+- **BBRv3 (`bbr3`) + `fq` defaults:** KMI-preserving Google BBRv3 port (`GFP_ATOMIC` init, OOM guards, deduplicated BTF kfuncs) compiled alongside stock BBR v1, paired with `fq` as the default qdisc plus `fq_codel`, `cake`, `pie`, and `fq_pie`.
+- **TCP & socket latency tuning:** LIFO `accept()` wakeup order, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, `tcp_notsent_lowat=16384`, `netdev_max_backlog=4096`, IPv6 NAT, WireGuard, and CIFS.
+
+### CPU, Crypto, Input & Drivers
+- **ARM64 codegen & crypto:** MT6789 `-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76`, Linux 6.13 4-way interleaved PMULL CRC-32/CRC-32C backport, ARMv8 CE AES-CCM (`CRYPTO_AES_ARM64_CE_CCM`), and NEON bit-sliced AES / NHPoly1305 (`CRYPTO_AES_ARM64_BS`, `CRYPTO_AES_ARM64_NEON_BLK`, `CRYPTO_NHPOLY1305_NEON`).
+- **Low-latency input:** async RCU `evdev` client reclaim and minimum USB HID interrupt endpoint polling (`bInterval = 1`: `1 ms` / 1000 Hz on Low/Full-Speed USB, `125 us` / 8000 Hz on High/SuperSpeed USB).
+- **Extra built-in drivers:** native `NTFS3` (LZX/XPRESS + POSIX ACL) and Xbox/Nintendo/Logitech/HID gamepad force-feedback & controller support.
+
+### Root, Containers & Security Fixes
+- **SukiSU-Nova + SUSFS + BBG + NoMount:** includes SUSFS KMI/context normalizers and compile-time `scripts/kallsyms.c` filter sanitization (`scripts/susfs_fixes/apply.sh`).
+- **Containers:** Droidspaces (`SYSVIPC`, `IPC_NS`, `PID_NS`, `USER_NS`, `MACVLAN`, `DEVTMPFS`, netfilter/IPSet; `CONFIG_CGROUP_PIDS` stays off to preserve GKI 6.12 kABI) and `NTSync`.
+- **Security fixes:** CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain.
+
+Patch sources, design notes, and SHA256 checksums are documented in [patches/README.md](patches/README.md).
+
+---
 
 ## Building
 
-Everything runs from [`.github/workflows/build.yml`](.github/workflows/build.yml) via manual trigger:
+Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via **Actions** -> **Build Bernkastel 6.12.38** -> **Run workflow**. Every build automatically stamps `-Bernkastel-g<sha7>` and the current UTC timestamp.
 
-1. Go to **Actions** -> **Build Bernkastel 6.12.38** -> **Run workflow** (builds automatically stamp `-Bernkastel-g<sha7>` and the current UTC build time).
-2. Adjust toggles if needed (defaults enable the full patch stack):
-   - `publish_release`: set `true` to also publish the AnyKernel3 zip, manager APK, and NoMount zip to [Releases](https://github.com/Arushingu/Bernkastel/releases) (default `false`).
-   - Feature toggles: `enable_susfs`, `use_bbg`, `use_net_enhance`, `use_perf_tuning`, `use_bore`, `use_adios`, `use_adios_default`, `use_lifo_accept`, `use_thp_advise`, `use_low_latency_tweaks`, `use_zstd_update`, `disable_init_on_alloc`, `disable_cpu_mitigations`, `disable_mem_hardening`, `use_mt6789_cpu_opt`, `use_mthp_64k`, `use_teo_cpuidle`, `use_droidspaces`, `use_ntsync`, `use_nomount`, `use_extra_drivers`, `cve_2026_43499_patch`.
+### Workflow Toggles (25 inputs)
 
-## Flashing
+| Category | Input | Default | Purpose |
+| :--- | :--- | :---: | :--- |
+| **Release** | `publish_release` | `false` | Publish AnyKernel3 zip, SukiSU manager APK, and NoMount zip to [Releases](https://github.com/Arushingu/Bernkastel/releases) |
+| **Root & hiding** | `enable_susfs` | `true` | SUSFS root hiding (`gki-android16-6.12-dev`) |
+| | `use_bbg` | `true` | Baseband Guard integration |
+| | `use_nomount` | `true` | NoMount metamodule integration |
+| **Sched / CPUFreq / Idle** | `use_bore` | `true` | BORE `7.0.1r2` CPU scheduler (KABI-safe) |
+| | `use_reflex` | `true` | Reflex `v0.4.0` built-in CPUFreq governor |
+| | `use_teo_cpuidle` | `true` | Prefer TEO over `menu` as default cpuidle governor |
+| **I/O & Memory** | `use_adios` | `true` | ADIOS `4.0.0-rc1` I/O scheduler + auto `blk-wbt` disable |
+| | `use_adios_default` | `true` | Set ADIOS as default MQ I/O scheduler |
+| | `use_mthp_64k` | `true` | Enable 64 KB anonymous mTHP by default (`ARM64_CONTPTE`) |
+| | `use_thp_advise` | `true` | Default shmem/tmpfs THP policy to `ADVISE` |
+| | `use_zstd_update` | `true` | Update kernel `lib/zstd` to `1.5.6` |
+| **Tuning & Network** | `use_perf_tuning` | `true` | BFQ/Kyber/deadline, `schedutil`, ZRAM LZ4, ARM64 NEON AES-BS/NHPoly1305 |
+| | `use_low_latency_tweaks` | `true` | No CONTEXTIDR/`wq_watchdog`, CRC32 PMULL, VM/VFS/sched defaults, `evdev` RCU, `dm-crypt` |
+| | `use_net_enhance` | `true` | BBRv3 (`bbr3`) + `fq` defaults, TCP low-latency, CAKE/PIE, IPv6 NAT, WireGuard, CIFS |
+| | `use_lifo_accept` | `true` | LIFO `accept()` wakeup order |
+| | `use_mt6789_cpu_opt` | `true` | `-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` (ARMv8.2+ only) |
+| **Input & Drivers** | `use_usb_hid_poll` | `true` | Minimum USB HID polling interval (`1 ms` FS / `125 us` HS) |
+| | `use_extra_drivers` | `true` | Built-in `NTFS3` + Xbox/Nintendo/Logitech/HID gamepad FF drivers |
+| **Containers & Fixes** | `use_droidspaces` | `true` | Droidspaces container kernel config |
+| | `use_ntsync` | `true` | NTSync driver (requires `use_droidspaces`) |
+| | `cve_2026_43499_patch` | `true` | CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain |
+| **Hardening Bypasses** | `disable_init_on_alloc` | `true` | Disable `CONFIG_INIT_ON_ALLOC_DEFAULT_ON` *(reduces security)* |
+| | `disable_cpu_mitigations` | `true` | Default `mitigations=off` + `kpti=off` *(reduces security)* |
+| | `disable_mem_hardening` | `true` | Disable UBSAN + bypass SLUB freelist/stack-zero/usercopy/KFENCE/KASAN *(reduces security)* |
 
-Make sure your device actually runs GKI `6.12.38` (`2025-09` SPL) and that you have a stock `boot` backup ready.
+---
 
-Flash `Bernkastel-SukiSU-<ver>-6.12.38-AnyKernel3.zip` in a custom recovery or kernel flasher, reboot, then install the matching SukiSU-Nova manager APK. AnyKernel3 repacks the device's existing `boot` image so ramdisk and vendor metadata stay intact.
+## Flashing & Runtime Notes
+
+1. Confirm the device runs **Android 16 GKI `6.12.38`** (`2025-09` SPL) and back up the stock `boot` image.
+2. Flash `Bernkastel-SukiSU-<ver>-6.12.38-AnyKernel3.zip` in a custom recovery or kernel flasher, then reboot.
+3. Install the matching SukiSU-Nova manager APK.
+
+### Switching to the Reflex CPUFreq Governor
+On MediaTek devices, vendor init normally selects `sugov_ext` at boot. Because `reflex` is compiled in alongside `sugov_ext`, it can be tested live and reverted at any time:
+
+```sh
+# Check available governors
+su -c 'cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors'
+
+# Switch all cpufreq policies to reflex
+su -c 'for p in /sys/devices/system/cpu/cpufreq/policy*; do echo reflex > "$p/scaling_governor"; done'
+
+# Inspect Reflex tunables (default latency_weight = 1000; lower saves more energy)
+su -c 'head -n 1 /sys/devices/system/cpu/cpufreq/reflex/*'
+```
+
+> [!NOTE]
+> Switching away from vendor `sugov_ext` keeps standard Android `uclamp` hints, thermal frequency caps, and the ARM Energy Model working, while bypassing vendor-private `sugov_ext` hooks (such as direct MediaTek FPSGO governor callbacks). To return to stock behavior immediately, write `sugov_ext` back to `scaling_governor`.
+
+### KMI Preservation Notes
+Several stock options intentionally remain unchanged to avoid breaking MODVERSIONS CRCs with stock vendor modules:
+- `--lto=none` (avoids `CONFIG_RUST` + vendor module ABI mismatches on `android16-6.12-2025-09`).
+- `CONFIG_SOFTLOCKUP_DETECTOR=y` (unsetting it disables `CONFIG_GENERIC_IRQ_STAT_SNAPSHOT`, shrinking `struct irqstat` inside `struct irq_desc` and breaking IRQ flow-handler symbol CRCs).
+- `CONFIG_CGROUP_PIDS=n` (enabling it alters `struct css_set` / cgroup kABI).
+- Memory-hardening bypasses keep `CONFIG_HARDENED_USERCOPY=y`, `CONFIG_KASAN_HW_TAGS=y`, `CONFIG_KFENCE=y`, `CONFIG_SLAB_FREELIST_HARDENED=y`, and `CONFIG_SLAB_FREELIST_RANDOM=y` enabled in Kconfig while bypassing their runtime/private paths.
+
+---
 
 ## Credits
 
 - [SukiSU-Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)
 - [SUSFS](https://gitlab.com/simonpunk/susfs4ksu)
-- [BORE Scheduler](https://github.com/firelzrd/bore-scheduler) & [ADIOS](https://github.com/firelzrd/adios)
+- [BORE Scheduler](https://github.com/firelzrd/bore-scheduler), [Reflex CPUFreq](https://github.com/firelzrd/reflex) & [ADIOS](https://github.com/firelzrd/adios)
 - [WildKernels / AnyKernel3](https://github.com/WildKernels/AnyKernel3) & [LingLuo17/AnyKernel3](https://github.com/LingLuo17/AnyKernel3)
-- [CachyOS](https://github.com/CachyOS), [Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS), [NoMount](https://github.com/maxsteeel/nomount), [Baseband Guard](https://github.com/vc-teahouse/Baseband-guard)
+- [CachyOS](https://github.com/CachyOS), [RitzDaCat/experimental-patches](https://github.com/RitzDaCat/experimental-patches), [Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS), [NoMount](https://github.com/maxsteeel/nomount), [Baseband Guard](https://github.com/vc-teahouse/Baseband-guard)
 
 ## License
 
