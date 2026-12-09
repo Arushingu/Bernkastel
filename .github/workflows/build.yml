@@ -83,7 +83,7 @@ on:
         type: boolean
         default: true
       use_mt6789_cpu_opt:
-        description: "MT6789 CPU tuning (-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76; ARMv8.2+ only)"
+        description: "MT6789 CPU tuning (-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76 + inline LSE; ARMv8.2+ only)"
         required: false
         type: boolean
         default: true
@@ -93,7 +93,7 @@ on:
         type: boolean
         default: true
       cpuidle_governor:
-        description: "Default CPU idle governor (nap = ARM64 fixed-point NN, teo = TEO, stock = menu)"
+        description: "Default CPU idle governor (nap = ARM64 fixed-point NN v0.6.6-fp, teo = TEO, stock = menu)"
         required: false
         type: choice
         default: "nap"
@@ -1260,7 +1260,13 @@ jobs:
             || cpu_fail "ARMv8.2-A -march flag missing"
           grep -q -- '-mtune=cortex-a76' arch/arm64/Makefile \
             || cpu_fail "Cortex-A76 -mtune flag missing"
-          echo "MT6789 CPU optimization applied (-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76)"
+          grep -Eq '^#define __lse_ll_sc_body\(op, \.\.\.\)[[:space:]]+__lse_##op\(__VA_ARGS__\)$' \
+            arch/arm64/include/asm/lse.h \
+            || cpu_fail "Unconditional LSE __lse_ll_sc_body macro missing"
+          grep -Eq '^#define ARM64_LSE_ATOMIC_INSN\(llsc, lse\)[[:space:]]+__LSE_PREAMBLE lse$' \
+            arch/arm64/include/asm/lse.h \
+            || cpu_fail "Unconditional ARM64_LSE_ATOMIC_INSN macro missing"
+          echo "MT6789 CPU optimization applied (-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76 + inline LSE)"
 
       - name: Enable 64 KB anonymous mTHP default
         if: inputs.use_mthp_64k
@@ -1463,6 +1469,7 @@ jobs:
             fi
             echo "$ATTEMPT" > "$ATTEMPT_FILE"
             LOG_FILE="$LOG_DIR/compile-attempt-${ATTEMPT}.log"
+            COMPILE_START_EPOCH=$(date +%s)
 
             set -o pipefail
             {
@@ -1493,16 +1500,19 @@ jobs:
               fi
 
               tools/bazel build --disk_cache=/home/runner/.cache/bazel --config=fast --lto=none $FRAG_FLAG //common:kernel_aarch64_dist || exit 1
-              strings ./bazel-bin/common/kernel_aarch64/Image | grep 'Linux version'
+              strings ./bazel-bin/common/kernel_aarch64/Image | awk '/^Linux version / && !seen { print; seen=1 }'
 
               echo "Finished: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
             } 2>&1 | tee "$LOG_FILE"
 
             BUILD_STATUS=${PIPESTATUS[0]}
+            COMPILE_ELAPSED=$(( $(date +%s) - COMPILE_START_EPOCH ))
+            printf '%dm %02ds\n' $((COMPILE_ELAPSED / 60)) $((COMPILE_ELAPSED % 60)) > "$LOG_DIR/.compile-duration"
             echo "Exit code: $BUILD_STATUS" >> "$LOG_FILE"
             exit "$BUILD_STATUS"
 
       - name: Verify final kernel config
+        id: verify_config
         run: |
           set -euo pipefail
           CONFIG_CANDIDATES=(
@@ -1613,6 +1623,16 @@ jobs:
             grep -q -- '-mtune=cortex-a76' \
               "$KERNEL_ROOT/common/arch/arm64/Makefile" || {
               echo "::error::MT6789 -mtune patch is missing"
+              FAIL=1
+            }
+            grep -Eq '^#define __lse_ll_sc_body\(op, \.\.\.\)[[:space:]]+__lse_##op\(__VA_ARGS__\)$' \
+              "$KERNEL_ROOT/common/arch/arm64/include/asm/lse.h" || {
+              echo "::error::MT6789 unconditional LSE __lse_ll_sc_body patch is missing"
+              FAIL=1
+            }
+            grep -Eq '^#define ARM64_LSE_ATOMIC_INSN\(llsc, lse\)[[:space:]]+__LSE_PREAMBLE lse$' \
+              "$KERNEL_ROOT/common/arch/arm64/include/asm/lse.h" || {
+              echo "::error::MT6789 unconditional ARM64_LSE_ATOMIC_INSN patch is missing"
               FAIL=1
             }
           fi
@@ -1852,12 +1872,32 @@ jobs:
           compression-level: 9
 
       - name: Package AnyKernel3
+        id: package_ak3
         run: |
           set -euo pipefail
-          cp -f "$KERNEL_ROOT/bazel-bin/common/kernel_aarch64/Image" "$ANYKERNEL3/Image"
+          IMG="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64/Image"
+          cp -f "$IMG" "$ANYKERNEL3/Image"
           rm -rf "$GITHUB_WORKSPACE/AnyKernel3-package"
           mkdir -p "$GITHUB_WORKSPACE/AnyKernel3-package"
           cp -a "$ANYKERNEL3/." "$GITHUB_WORKSPACE/AnyKernel3-package/"
+
+          KERNEL_BANNER=$(strings "$IMG" | awk '/^Linux version / && !seen { gsub(/\r/, ""); print; seen=1 }' || true)
+          IMAGE_BYTES=$(stat -c '%s' "$IMG" 2>/dev/null || echo 0)
+          IMAGE_SIZE_MB=$(awk -v b="$IMAGE_BYTES" 'BEGIN { printf "%.2f MiB", b / 1048576 }')
+          IMAGE_SHA256=$(sha256sum "$IMG" | awk '{print $1}')
+          NAP_VERSION=""
+          if [ -f "$KERNEL_ROOT/common/drivers/cpuidle/governors/nap/nap.c" ]; then
+            NAP_VERSION=$(sed -n 's/^#define NAP_VERSION[[:space:]]*"\([^"]*\)".*/\1/p' \
+              "$KERNEL_ROOT/common/drivers/cpuidle/governors/nap/nap.c" | head -n1 || true)
+          fi
+          {
+            [ -n "$KERNEL_BANNER" ] && echo "KERNEL_BANNER=$KERNEL_BANNER"
+            echo "IMAGE_SIZE_MB=$IMAGE_SIZE_MB"
+            echo "IMAGE_SHA256=$IMAGE_SHA256"
+            [ -n "$NAP_VERSION" ] && echo "NAP_VERSION=$NAP_VERSION"
+          } >> "$GITHUB_ENV"
+          echo "Image: $IMAGE_SIZE_MB (sha256: $IMAGE_SHA256)"
+          [ -n "$KERNEL_BANNER" ] && echo "Banner: $KERNEL_BANNER"
 
       - name: Collect patch rejects
         if: always()
@@ -1916,6 +1956,7 @@ jobs:
           path: release-assets/nomount
 
       - name: Publish GitHub Release
+        id: publish_release
         if: inputs.publish_release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1958,28 +1999,47 @@ jobs:
           fi
           if [ "${{ inputs.enable_susfs }}" = "true" ]; then
             if [ -n "${SUSFS_HEAD_COMMIT_FULL:-}" ] && [ -n "${SUSFS_HEAD_COMMIT:-}" ]; then
-              SUSFS_INFO="\`true\` (\`${SUSFS_BRANCH:-gki-android16-6.12-dev}\`, [\`${SUSFS_HEAD_COMMIT}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${SUSFS_HEAD_COMMIT_FULL}))"
+              SUSFS_INFO="\`enabled\` (\`${SUSFS_BRANCH:-gki-android16-6.12-dev}\`, [\`${SUSFS_HEAD_COMMIT}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${SUSFS_HEAD_COMMIT_FULL}))"
             else
-              SUSFS_INFO="\`true\` (\`${SUSFS_BRANCH:-gki-android16-6.12-dev}\`, \`unknown\`)"
+              SUSFS_INFO="\`enabled\` (\`${SUSFS_BRANCH:-gki-android16-6.12-dev}\`, \`unknown\`)"
             fi
           else
-            SUSFS_INFO="\`false\` (disabled)"
+            SUSFS_INFO="\`disabled\`"
           fi
           if [ "${{ inputs.use_nomount }}" = "true" ]; then
             if [ -n "${NOMOUNT_COMMIT_FULL:-}" ] && [ -n "${NOMOUNT_COMMIT:-}" ]; then
-              NOMOUNT_INFO="\`true\` (\`dev\`, [\`${NOMOUNT_COMMIT}\`](https://github.com/maxsteeel/nomount/commit/${NOMOUNT_COMMIT_FULL}))"
+              NOMOUNT_INFO="\`enabled\` (\`dev\`, [\`${NOMOUNT_COMMIT}\`](https://github.com/maxsteeel/nomount/commit/${NOMOUNT_COMMIT_FULL}))"
             else
-              NOMOUNT_INFO="\`true\` (\`dev\`, \`unknown\`)"
+              NOMOUNT_INFO="\`enabled\` (\`dev\`, \`unknown\`)"
             fi
           else
-            NOMOUNT_INFO="\`false\` (disabled)"
+            NOMOUNT_INFO="\`disabled\`"
           fi
+          case "${{ inputs.cpuidle_governor }}" in
+            nap)
+              CPUIDLE_DESC="\`nap\` v${NAP_VERSION:-0.6.6-fp} (default, \`rating=25\`; \`teo=21\`, \`menu=20\`)"
+              ;;
+            teo)
+              CPUIDLE_DESC="\`teo\` (default, \`rating=21\`; \`menu=20\`)"
+              ;;
+            *)
+              CPUIDLE_DESC="\`stock\` (\`menu\`)"
+              ;;
+          esac
+          if [ "${{ inputs.use_mt6789_cpu_opt }}" = "true" ]; then
+            CPU_OPT_DESC="\`enabled\` (\`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76\`, inline LSE)"
+          else
+            CPU_OPT_DESC="\`disabled\` (generic GKI ARMv8)"
+          fi
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
           {
             echo "## ${AK3_NAME}"
             echo ""
-            echo "Personal build of Android 16 GKI 6.12.38 (\`android16-6.12-2025-09\`)."
+            echo "Android 16 GKI \`6.12.38\` (\`android16-6.12-2025-09\`, \`arm64\`) personal kernel build."
             echo ""
-            echo "> **Warning:** Flash at your own risk. Always back up your stock \`boot\` image first. The author is not responsible for bricked devices, bootloops, or any data/hardware loss."
+            echo "> [!CAUTION]"
+            echo "> **Flash at your own risk.** Always back up your stock \`boot\` image before flashing. No responsibility is accepted for bricked devices, bootloops, or data/hardware loss."
             if [ "${{ inputs.disable_init_on_alloc }}" = "true" ] \
               || [ "${{ inputs.disable_cpu_mitigations }}" = "true" ] \
               || [ "${{ inputs.disable_mem_hardening }}" = "true" ]; then
@@ -1992,24 +2052,49 @@ jobs:
                 SEC_LIST="${SEC_LIST:+${SEC_LIST}; }${item}"
               done
               echo ""
-              echo "> **Reduced security notice:** This build disables kernel hardening/mitigations by default for lower latency (${SEC_LIST}). Do not use this build if you require stock Android kernel hardening."
+              echo "> [!WARNING]"
+              echo "> **Reduced kernel security:** This build disables kernel hardening/mitigations by default for lower latency (${SEC_LIST}). Do not use this build if stock Android kernel hardening is required."
             fi
             echo ""
             echo "### Build Info"
             echo ""
             echo "| Component | Details |"
             echo "| :--- | :--- |"
-            echo "| Kernel | \`6.12.38\` (\`android16-6.12-2025-09\`, ${KERNEL_COMMIT_LINK}) |"
+            if [ -n "${KERNEL_BANNER:-}" ]; then
+              echo "| Kernel Banner | \`${KERNEL_BANNER}\` |"
+            fi
+            if [ -n "${IMAGE_SIZE_MB:-}" ] && [ -n "${IMAGE_SHA256:-}" ]; then
+              echo "| Kernel Image | \`${IMAGE_SIZE_MB}\` (\`sha256:${IMAGE_SHA256:0:16}...\`) |"
+            fi
+            echo "| ACK Source | \`6.12.38\` (\`android16-6.12-2025-09\`, ${KERNEL_COMMIT_LINK}) |"
+            echo "| Build Config | Bazel/Kleaf, \`--lto=none\`, \`-O2\`, \`HZ=1000\`, \`NO_HZ_IDLE\` |"
             echo "| SukiSU-Nova | \`${BRANCH:-builtin}\` (${KSU_COMMIT_LINK}) |"
             echo "| SUSFS | ${SUSFS_INFO} |"
             echo "| NoMount | ${NOMOUNT_INFO} |"
-            echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
-            echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) |"
-            echo "| Low-latency / zstd 1.5.6 | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` |"
-            echo "| MT6789 CPU opt / 64 KB mTHP / CPUIdle / Reflex | \`${{ inputs.use_mt6789_cpu_opt }}\` / \`${{ inputs.use_mthp_64k }}\` / \`${{ inputs.cpuidle_governor }}\` / \`${{ inputs.use_reflex }}\` |"
-            echo "| Hardening off (init_alloc / CPU mitig. / mem) | \`${{ inputs.disable_init_on_alloc }}\` / \`${{ inputs.disable_cpu_mitigations }}\` / \`${{ inputs.disable_mem_hardening }}\` |"
-            echo "| BBG / Droidspaces / NTSync / Extra drivers / USB HID poll | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` / \`${{ inputs.use_extra_drivers }}\` / \`${{ inputs.use_usb_hid_poll }}\` |"
-            echo "| Network (BBRv3+fq) / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
+            echo "| Workflow Run | [\`#${GITHUB_RUN_NUMBER}\`](${RUN_URL}) (\`${GITHUB_SHA:0:12}\`) |"
+            echo ""
+            echo "### Feature Stack"
+            echo ""
+            echo "| Area | Configuration |"
+            echo "| :--- | :--- |"
+            echo "| CPU & ISA | ${CPU_OPT_DESC} |"
+            echo "| Scheduling & CPUFreq | BORE \`7.0.1r2\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` |"
+            echo "| CPU Idle | ${CPUIDLE_DESC} |"
+            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (ZRAM LZ4, NEON AES-BS/NHPoly1305): \`${{ inputs.use_perf_tuning }}\` |"
+            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks (PMULL CRC32, VM/VFS/sched, evdev RCU, dm-crypt): \`${{ inputs.use_low_latency_tweaks }}\` |"
+            echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
+            echo "| Input & Drivers | USB HID min poll (\`1 ms\` FS / \`125 us\` HS): \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
+            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499: \`${{ inputs.cve_2026_43499_patch }}\` |"
+            echo "| Hardening Bypasses | \`init_on_alloc\` off: \`${{ inputs.disable_init_on_alloc }}\` / CPU mitigations & KPTI off: \`${{ inputs.disable_cpu_mitigations }}\` / Mem hardening bypass: \`${{ inputs.disable_mem_hardening }}\` |"
+            echo ""
+            echo "### Quick Post-Flash Verification"
+            echo ""
+            echo '```sh'
+            echo "su -c 'uname -r; cat /sys/devices/system/cpu/cpuidle/current_governor; cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors; sysctl -n net.ipv4.tcp_congestion_control net.core.default_qdisc'"
+            if [ "${{ inputs.cpuidle_governor }}" = "nap" ]; then
+              echo "su -c 'cat /sys/devices/system/cpu/nap/version /sys/devices/system/cpu/nap/backend /sys/devices/system/cpu/nap/stats'"
+            fi
+            echo '```'
             echo ""
             echo "### SHA256"
             echo ""
@@ -2018,7 +2103,186 @@ jobs:
             echo '```'
           } > "$GITHUB_WORKSPACE/release-notes.md"
 
-          gh release create "$RELEASE_TAG" "${FILES[@]}" \
+          RELEASE_URL=$(gh release create "$RELEASE_TAG" "${FILES[@]}" \
             --title "$AK3_NAME" \
             --notes-file "$GITHUB_WORKSPACE/release-notes.md" \
-            --target "$GITHUB_SHA"
+            --target "$GITHUB_SHA" | tail -n1)
+          echo "Published release: ${RELEASE_URL:-$RELEASE_TAG}"
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          [ -n "$RELEASE_URL" ] && echo "RELEASE_URL=$RELEASE_URL" >> "$GITHUB_ENV"
+
+      - name: Write build summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          COMPILE_OUTCOME: ${{ steps.compile_kernel.outcome }}
+          COMPILE_ATTEMPTS: ${{ steps.compile_kernel.outputs.total_attempts }}
+          COMPILE_EXIT_CODE: ${{ steps.compile_kernel.outputs.exit_code }}
+          VERIFY_OUTCOME: ${{ steps.verify_config.outcome }}
+          PACKAGE_OUTCOME: ${{ steps.package_ak3.outcome }}
+          RELEASE_OUTCOME: ${{ steps.publish_release.outcome }}
+        run: |
+          set +e
+          if [ "$JOB_STATUS" = "cancelled" ]; then
+            BUILD_STATUS="\`cancelled\`"
+          elif [ "$COMPILE_OUTCOME" = "success" ] && [ "$VERIFY_OUTCOME" = "success" ] && [ "$PACKAGE_OUTCOME" = "success" ]; then
+            BUILD_STATUS="\`success\`"
+          elif [ "$COMPILE_OUTCOME" = "failure" ]; then
+            BUILD_STATUS="\`failed (compile)\`"
+          elif [ "$VERIFY_OUTCOME" = "failure" ]; then
+            BUILD_STATUS="\`failed (config verification)\`"
+          elif [ "$PACKAGE_OUTCOME" = "failure" ]; then
+            BUILD_STATUS="\`failed (packaging)\`"
+          elif [ "$JOB_STATUS" = "failure" ] && [ "$COMPILE_OUTCOME" = "skipped" ]; then
+            BUILD_STATUS="\`failed (before compile)\`"
+          else
+            BUILD_STATUS="\`${JOB_STATUS:-unknown}\`"
+          fi
+
+          IMG_PATH="${KERNEL_ROOT:-}/bazel-bin/common/kernel_aarch64/Image"
+          BANNER="${KERNEL_BANNER:-}"
+          SIZE_MB="${IMAGE_SIZE_MB:-}"
+          IMG_SHA="${IMAGE_SHA256:-}"
+          if [ -z "$IMG_SHA" ] && [ -f "$IMG_PATH" ]; then
+            BANNER=$(strings "$IMG_PATH" | awk '/^Linux version / && !seen { gsub(/\r/, ""); print; seen=1 }' 2>/dev/null || true)
+            IMG_BYTES=$(stat -c '%s' "$IMG_PATH" 2>/dev/null || echo 0)
+            SIZE_MB=$(awk -v b="$IMG_BYTES" 'BEGIN { printf "%.2f MiB", b / 1048576 }')
+            IMG_SHA=$(sha256sum "$IMG_PATH" 2>/dev/null | awk '{print $1}')
+          fi
+
+          NAP_VER="${NAP_VERSION:-}"
+          if [ -z "$NAP_VER" ] && [ -f "${KERNEL_ROOT:-}/common/drivers/cpuidle/governors/nap/nap.c" ]; then
+            NAP_VER=$(sed -n 's/^#define NAP_VERSION[[:space:]]*"\([^"]*\)".*/\1/p' \
+              "$KERNEL_ROOT/common/drivers/cpuidle/governors/nap/nap.c" | head -n1 2>/dev/null || true)
+          fi
+
+          COMPILE_DUR="n/a"
+          if [ -s "$GITHUB_WORKSPACE/build-logs/.compile-duration" ]; then
+            COMPILE_DUR=$(head -n1 "$GITHUB_WORKSPACE/build-logs/.compile-duration" | tr -d '\r\n')
+          fi
+
+          CCACHE_LINE="n/a"
+          if command -v ccache >/dev/null 2>&1; then
+            CCACHE_STATS=$(ccache -s 2>/dev/null || true)
+            CC_HITS=$(printf '%s\n' "$CCACHE_STATS" | awk '/Hits:/ { $1=""; sub(/^[[:space:]]+/, ""); print; exit }')
+            CC_SIZE=$(printf '%s\n' "$CCACHE_STATS" | awk '/Cache size/ { sub(/^[[:space:]]+/, ""); print; exit }')
+            if [ -n "$CC_HITS" ] && [ -n "$CC_SIZE" ]; then
+              CCACHE_LINE="hits: ${CC_HITS}; ${CC_SIZE}"
+            elif [ -n "$CC_HITS" ]; then
+              CCACHE_LINE="hits: ${CC_HITS}"
+            elif [ -n "$CC_SIZE" ]; then
+              CCACHE_LINE="${CC_SIZE}"
+            fi
+          fi
+
+          KERNEL_COMMIT_FULL=""
+          KERNEL_COMMIT=""
+          if [ -n "${KERNEL_ROOT:-}" ] && [ -e "$KERNEL_ROOT/common/.git" ]; then
+            KERNEL_COMMIT_FULL=$(git -C "$KERNEL_ROOT/common" rev-parse HEAD 2>/dev/null || true)
+            KERNEL_COMMIT=$(git -C "$KERNEL_ROOT/common" rev-parse --short=12 HEAD 2>/dev/null || true)
+          fi
+          if [ -n "$KERNEL_COMMIT_FULL" ] && [ -n "$KERNEL_COMMIT" ]; then
+            KERNEL_LINK="[\`${KERNEL_COMMIT}\`](https://android.googlesource.com/kernel/common/+/${KERNEL_COMMIT_FULL})"
+          else
+            KERNEL_LINK="\`not synced\`"
+          fi
+
+          KSU_URL="${KSU_REPO_URL:-https://git.zako.shirkneko.top:20004/shirkneko/SukiSU}"
+          if [ -n "${KSU_BRANCH_COMMIT_FULL:-}" ] && [ -n "${KSU_BRANCH_COMMIT:-}" ]; then
+            KSU_INFO="\`${BRANCH:-builtin}\` ([\`${KSU_BRANCH_COMMIT}\`](${KSU_URL}/commit/${KSU_BRANCH_COMMIT_FULL}), ${KSU_LATEST_COMMIT_DATE:-unknown})"
+          else
+            KSU_INFO="\`not fetched\`"
+          fi
+
+          if [ "${{ inputs.enable_susfs }}" != "true" ]; then
+            SUSFS_INFO="\`disabled\`"
+          elif [ -n "${SUSFS_HEAD_COMMIT_FULL:-}" ] && [ -n "${SUSFS_HEAD_COMMIT:-}" ]; then
+            SUSFS_INFO="\`${SUSFS_BRANCH:-gki-android16-6.12-dev}\` ([\`${SUSFS_HEAD_COMMIT}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${SUSFS_HEAD_COMMIT_FULL}), ${SUSFS_LATEST_COMMIT_DATE:-unknown})"
+          else
+            SUSFS_INFO="\`not cloned\`"
+          fi
+
+          if [ "${{ inputs.use_nomount }}" != "true" ]; then
+            NOMOUNT_INFO="\`disabled\`"
+          elif [ -n "${NOMOUNT_COMMIT_FULL:-}" ] && [ -n "${NOMOUNT_COMMIT:-}" ]; then
+            NOMOUNT_INFO="\`dev\` ([\`${NOMOUNT_COMMIT}\`](https://github.com/maxsteeel/nomount/commit/${NOMOUNT_COMMIT_FULL}))"
+          else
+            NOMOUNT_INFO="\`not applied\`"
+          fi
+
+          if [ "${{ inputs.publish_release }}" != "true" ]; then
+            RELEASE_INFO="\`disabled\`"
+          elif [ "$RELEASE_OUTCOME" = "success" ] && [ -n "${RELEASE_URL:-}" ]; then
+            RELEASE_INFO="[\`${RELEASE_TAG:-published}\`](${RELEASE_URL})"
+          elif [ "$RELEASE_OUTCOME" = "success" ]; then
+            RELEASE_INFO="\`${RELEASE_TAG:-published}\`"
+          else
+            RELEASE_INFO="\`${RELEASE_OUTCOME:-skipped}\`"
+          fi
+
+          if [ "$PACKAGE_OUTCOME" = "success" ] && [ -n "${AK3_NAME:-}" ]; then
+            AK3_INFO="\`${AK3_NAME}-AnyKernel3\`"
+          else
+            AK3_INFO="\`${PACKAGE_OUTCOME:-not packaged}\`"
+          fi
+
+          REJ_INFO="\`${REJ_COUNT:-0}\`"
+          if [ "${REJ_COUNT:-0}" -gt 0 ] 2>/dev/null; then
+            REJ_INFO="\`${REJ_COUNT}\` (uploaded as \`Bernkastel-6.12.38-Rejects\`)"
+          fi
+
+          case "${{ inputs.cpuidle_governor }}" in
+            nap) CPUIDLE_SUM="\`nap\` v${NAP_VER:-0.6.6-fp} (\`rating=25\`, fallback \`teo=21\`)" ;;
+            teo) CPUIDLE_SUM="\`teo\` (\`rating=21\`, fallback \`menu=20\`)" ;;
+            *)   CPUIDLE_SUM="\`stock\` (\`menu\`)" ;;
+          esac
+
+          {
+            echo "## Bernkastel Kernel Build Summary"
+            echo ""
+            echo "| Metric | Value |"
+            echo "| :--- | :--- |"
+            echo "| Status | ${BUILD_STATUS} |"
+            echo "| Target | \`android16-6.12-2025-09\` (\`6.12.38\`, \`arm64\`, \`--lto=none\`, \`HZ=1000\`) |"
+            if [ -n "$BANNER" ]; then
+              echo "| Linux version | \`${BANNER}\` |"
+            fi
+            if [ -n "$SIZE_MB" ] && [ -n "$IMG_SHA" ]; then
+              echo "| Kernel Image | \`${SIZE_MB}\` (\`sha256: ${IMG_SHA}\`) |"
+            fi
+            echo "| Compile | attempts: \`${COMPILE_ATTEMPTS:-0}\`, duration: \`${COMPILE_DUR}\`, exit: \`${COMPILE_EXIT_CODE:-n/a}\` |"
+            echo "| ccache | \`${CCACHE_LINE}\` |"
+            echo "| Patch rejects | ${REJ_INFO} |"
+            echo "| AnyKernel3 artifact | ${AK3_INFO} |"
+            echo "| GitHub Release | ${RELEASE_INFO} |"
+            echo ""
+            echo "### Source Revisions"
+            echo ""
+            echo "| Component | Revision |"
+            echo "| :--- | :--- |"
+            echo "| Bernkastel | [\`${GITHUB_SHA:0:12}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) (\`${GITHUB_REF_NAME}\`) |"
+            echo "| ACK \`6.12.38\` | ${KERNEL_LINK} |"
+            echo "| SukiSU-Nova | ${KSU_INFO} |"
+            echo "| SUSFS | ${SUSFS_INFO} |"
+            echo "| NoMount | ${NOMOUNT_INFO} |"
+            echo ""
+            echo "### Active Configuration"
+            echo ""
+            echo "| Category | Settings |"
+            echo "| :--- | :--- |"
+            echo "| CPU & ISA | MT6789 opt + inline LSE: \`${{ inputs.use_mt6789_cpu_opt }}\` |"
+            echo "| Sched / CPUFreq / Idle | BORE \`7.0.1r2\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` / CPUIdle: ${CPUIDLE_SUM} |"
+            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning: \`${{ inputs.use_perf_tuning }}\` |"
+            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks: \`${{ inputs.use_low_latency_tweaks }}\` |"
+            echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
+            echo "| Input & Drivers | USB HID min poll: \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
+            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499: \`${{ inputs.cve_2026_43499_patch }}\` |"
+            echo "| Hardening Bypasses | \`init_on_alloc\` off: \`${{ inputs.disable_init_on_alloc }}\` / CPU mitigations off: \`${{ inputs.disable_cpu_mitigations }}\` / Mem hardening bypass: \`${{ inputs.disable_mem_hardening }}\` |"
+            if [ "${{ inputs.disable_init_on_alloc }}" = "true" ] \
+              || [ "${{ inputs.disable_cpu_mitigations }}" = "true" ] \
+              || [ "${{ inputs.disable_mem_hardening }}" = "true" ]; then
+              echo ""
+              echo "> [!WARNING]"
+              echo "> Security-reducing bypasses are active in this run (\`disable_init_on_alloc=${{ inputs.disable_init_on_alloc }}\`, \`disable_cpu_mitigations=${{ inputs.disable_cpu_mitigations }}\`, \`disable_mem_hardening=${{ inputs.disable_mem_hardening }}\`)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
