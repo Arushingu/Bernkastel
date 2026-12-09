@@ -97,6 +97,16 @@ on:
         required: false
         type: boolean
         default: true
+      use_reflex:
+        description: "Add Reflex v0.4.0 CPUFreq governor (built-in, Energy Model fast-ramp)"
+        required: false
+        type: boolean
+        default: true
+      use_usb_hid_poll:
+        description: "Minimum USB HID polling interval (1 ms FS / 125 us HS)"
+        required: false
+        type: boolean
+        default: true
       use_droidspaces:
         description: "Droidspaces container support"
         required: false
@@ -320,6 +330,8 @@ jobs:
           echo "MT6789 opt    : ${{ inputs.use_mt6789_cpu_opt }}"
           echo "64 KB mTHP    : ${{ inputs.use_mthp_64k }}"
           echo "TEO cpuidle   : ${{ inputs.use_teo_cpuidle }}"
+          echo "Reflex gov    : ${{ inputs.use_reflex }}"
+          echo "USB HID poll  : ${{ inputs.use_usb_hid_poll }}"
           echo "Droidspaces   : ${{ inputs.use_droidspaces }}"
           echo "NTSync        : ${{ inputs.use_ntsync }}"
           echo "NoMount       : ${{ inputs.use_nomount }}"
@@ -1274,6 +1286,39 @@ jobs:
             || teo_fail "TEO cpuidle rating bump missing"
           echo "TEO set as default CPU idle governor"
 
+      - name: Add Reflex v0.4.0 CPUFreq governor
+        if: inputs.use_reflex
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
+          rfx_fail() { echo "::error::$1"; exit 1; }
+
+          apply_patch_once "$GITHUB_WORKSPACE/patches/cpufreq-reflex-0.4.0-6.12.patch" \
+            drivers/cpufreq/cpufreq_reflex.c 'CPUFREQ_REFLEX_VERSION' "Reflex CPUFreq governor"
+          kconfig_set CONFIG_CPU_FREQ_GOV_SCHEDUTIL y
+          kconfig_set CONFIG_CPU_FREQ_GOV_REFLEX y
+
+          [ -f drivers/cpufreq/cpufreq_reflex.c ] || rfx_fail "cpufreq_reflex.c missing"
+          [ -f drivers/cpufreq/cpufreq_reflex_compat.h ] || rfx_fail "cpufreq_reflex_compat.h missing"
+          grep -q 'cpufreq_reflex\.o' drivers/cpufreq/Makefile || rfx_fail "cpufreq_reflex.o missing from Makefile"
+          grep -q '^CONFIG_CPU_FREQ_GOV_REFLEX=y$' "$DEFCONFIG" || rfx_fail "CONFIG_CPU_FREQ_GOV_REFLEX missing"
+          echo "Reflex v0.4.0 CPUFreq governor enabled (built-in)"
+
+      - name: Enable minimum USB HID polling interval
+        if: inputs.use_usb_hid_poll
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
+          usb_fail() { echo "::error::$1"; exit 1; }
+
+          apply_patch_once "$GITHUB_WORKSPACE/patches/usb-hid-min-poll-6.12.patch" \
+            drivers/usb/core/config.c 'ifp->desc\.bInterfaceClass == USB_CLASS_HID' "USB HID min poll"
+          grep -q 'ifp->desc.bInterfaceClass == USB_CLASS_HID' drivers/usb/core/config.c \
+            || usb_fail "USB HID minimum polling patch missing"
+          echo "USB HID minimum polling interval enabled (1 ms FS / 125 us HS)"
+
       - name: Enable extra built-in drivers
         if: inputs.use_extra_drivers
         working-directory: ${{ env.KERNEL_ROOT }}/common
@@ -1724,6 +1769,21 @@ jobs:
               FAIL=1
             }
           fi
+          if [ "${{ inputs.use_reflex }}" = "true" ]; then
+            require CONFIG_CPU_FREQ_GOV_SCHEDUTIL y
+            require CONFIG_CPU_FREQ_GOV_REFLEX y
+            [ -f "$KERNEL_ROOT/common/drivers/cpufreq/cpufreq_reflex.c" ] || {
+              echo "::error::Reflex CPUFreq governor source is missing"
+              FAIL=1
+            }
+          fi
+          if [ "${{ inputs.use_usb_hid_poll }}" = "true" ]; then
+            grep -q 'ifp->desc.bInterfaceClass == USB_CLASS_HID' \
+              "$KERNEL_ROOT/common/drivers/usb/core/config.c" || {
+              echo "::error::USB HID minimum polling patch is missing"
+              FAIL=1
+            }
+          fi
 
           if [ "$FAIL" -ne 0 ]; then
             echo "::error::Final kernel config verification failed"
@@ -1919,9 +1979,9 @@ jobs:
             echo "| BORE (testing 7.0.1r2) | \`${{ inputs.use_bore }}\` |"
             echo "| ADIOS (testing 4.0.0-rc1) | \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) |"
             echo "| Low-latency / zstd 1.5.6 | \`${{ inputs.use_low_latency_tweaks }}\` / \`${{ inputs.use_zstd_update }}\` |"
-            echo "| MT6789 CPU opt / 64 KB mTHP / TEO cpuidle | \`${{ inputs.use_mt6789_cpu_opt }}\` / \`${{ inputs.use_mthp_64k }}\` / \`${{ inputs.use_teo_cpuidle }}\` |"
+            echo "| MT6789 CPU opt / 64 KB mTHP / TEO cpuidle / Reflex | \`${{ inputs.use_mt6789_cpu_opt }}\` / \`${{ inputs.use_mthp_64k }}\` / \`${{ inputs.use_teo_cpuidle }}\` / \`${{ inputs.use_reflex }}\` |"
             echo "| Hardening off (init_alloc / CPU mitig. / mem) | \`${{ inputs.disable_init_on_alloc }}\` / \`${{ inputs.disable_cpu_mitigations }}\` / \`${{ inputs.disable_mem_hardening }}\` |"
-            echo "| BBG / Droidspaces / NTSync / Extra drivers | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` / \`${{ inputs.use_extra_drivers }}\` |"
+            echo "| BBG / Droidspaces / NTSync / Extra drivers / USB HID poll | \`${{ inputs.use_bbg }}\` / \`${{ inputs.use_droidspaces }}\` / \`${{ inputs.use_ntsync }}\` / \`${{ inputs.use_extra_drivers }}\` / \`${{ inputs.use_usb_hid_poll }}\` |"
             echo "| Network (BBRv3+fq) / Perf / LIFO / THP / CVE-2026-43499 | \`${{ inputs.use_net_enhance }}\` / \`${{ inputs.use_perf_tuning }}\` / \`${{ inputs.use_lifo_accept }}\` / \`${{ inputs.use_thp_advise }}\` / \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo ""
             echo "### SHA256"
