@@ -20,7 +20,7 @@ matching workflow inputs. They are only applied to
 | `cpu-opt-mt6789-6.12.patch` | Local `arch/arm64/Makefile` and `arch/arm64/include/asm/lse.h` tuning for MT6789 Cortex-A76/A55 (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` plus unconditional inline LSE atomics; requires ARMv8.2-A CPUs with LSE, CRC32, and LRCPC) | `2003a12ed740071c588e7371efc71dd3f4d3af166e1e2ceb820dca68647ae6f1` |
 | `mthp-64k-default-6.12.patch` | Local `mm/huge_memory.c` default enabling 64 KB anonymous mTHP (`always`) on 4 KB-page ARM64 (`ARM64_CONTPTE`) while keeping 2 MB THP on `inherit` (`madvise`) | `165c09599b7e101cc7a35c59ac02a16f79b6b94e52d7e6d58dc92d442fea54a8` |
 | `cpuidle-teo-default-6.12.patch` | Local `drivers/cpuidle/governors/teo.c` rating bump (`19` -> `21`) so TEO stays preferred over `menu` (`20`) as secondary fallback or when `cpuidle_governor=teo` | `67d4f2df3d3f3a0cc19a5e0ba111953f15962262994e41ae0e5087f7863d6b2c` |
-| `cpuidle-nap-arm64-6.12.patch` | Local clean-room ARM64 pure-integer fixed-point (Q4.12 / Q16) implementation of the survival-distribution NAP (`v0.6.6-fp`) cpuidle governor architecture (`drivers/cpuidle/governors/nap/`, `rating = 25`), calibrated for MediaTek `mtk_lpm` demotion/rejection handling and tied DT residencies, zero FPU/SIMD, zero KMI impact | `1d8db10709831b068c00a5b8c4ca5c941c8130b9d9943aa39c27a6e3370f1af4` |
+| `cpuidle-nap-arm64-6.12.patch` | Local clean-room ARM64 pure-integer fixed-point (Q4.12 / Q16, UBSAN-clean) implementation of the survival-distribution NAP (`v0.6.7-fp`) cpuidle governor architecture (`drivers/cpuidle/governors/nap/`, `rating = 25`), with rejection-aware fast step-down + per-state backoff (`2 ms..512 ms`) for MediaTek `mtk_lpm`, tied DT residency separation, `s2idle` sentinel filtering, zero FPU/SIMD, zero KMI impact | `ebc89e06352c8ad34476c3c84c77395e6eaf0e0ebf1ef51af9a819612e3f45d6` |
 | `cpufreq-reflex-0.4.0-6.12.patch` | Reflex `v0.4.0` built-in CPUFreq governor by Masahito S ([firelzrd/reflex](https://github.com/firelzrd/reflex), commit `f0a6678e5ffa0a03040071008ff03ad7eff3170c`), adapted as built-in (`bool`) without modular `EXPORT_SYMBOL_GPL` changes for GKI 6.12 KMI safety | `e7b410cb09b7ff8776091065fe24247a535591e8259e2ce74d185c89526481fb` |
 | `usb-hid-min-poll-6.12.patch` | USB core minimum HID polling interval patch from [RitzDaCat/experimental-patches](https://github.com/RitzDaCat/experimental-patches) (commit `0e74373ee9c12d4931d8f8807093ad3afe61241b`, `0001-usb-core-service-HID-interrupt-endpoints-at-the-shor.patch`), rebased cleanly onto ACK 6.12.38 | `a0c78e601dd4538d23255a4f1d1410b2e7c596b18c2cc3d09e5c40d03ac4de6d` |
 | `bbrv3-gki-6.12.patch` | KMI-preserving Google BBRv3 (`bbr3`) port adapted from [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS) (`feat/bbrv3`, commit `dd16d6fdbb1f`) with `GFP_ATOMIC` init, OOM NULL guards, `resolve_btfids` kfunc deduplication, and `CONFIG_DEFAULT_BBR3` Kconfig support | `465fa05efaa7eb08b8cba80052e52edd2a9791b48538f7fde4dfa1b132e6f1f4` |
@@ -91,23 +91,25 @@ matching workflow inputs. They are only applied to
   so TEO serves as the default when `cpuidle_governor=teo` and as the
   secondary fallback beneath `nap` (`25`).
 - `cpuidle-nap-arm64-6.12.patch` implements a pure-integer fixed-point
-  (Q4.12 weights, Q16 probabilities) survival-distribution NAP cpuidle
-  governor (`v0.6.6-fp`, `rating = 25`) without any FPU or NEON usage,
-  avoiding ARM64's `may_use_simd()` restriction under `irqs_disabled()` in
-  `do_idle()`. It uses 11 features (7 time features with 16-knot
-  piecewise-linear octave embeddings plus 4 dense signals), pretrained
-  mobile prior weights (~4.2 KB/CPU), `O(bins + states)` exact
+  (Q4.12 weights, Q16 probabilities, UBSAN-clean) survival-distribution NAP
+  cpuidle governor (`v0.6.7-fp`, `rating = 25`) without any FPU or NEON
+  usage, avoiding ARM64's `may_use_simd()` restriction under
+  `irqs_disabled()` in `do_idle()`. It uses 11 features (7 time features
+  with 16-knot piecewise-linear octave embeddings plus 4 dense signals),
+  pretrained mobile prior weights (~4.3 KB/CPU), `O(bins + states)` exact
   `E + lambda * L` integration via recursive break-even entry energies,
   a per-CPU `budget_ppm` controller, and deferred masked cross-entropy
-  SGD. In `v0.6.6-fp`, `nap_reflect()` evaluates avoidable latency,
-  overshoots, and `state_entries` against the actual entered state
-  (handling MediaTek `mtk_lpm` state demotions), `nap_select()` recovers
-  cleanly from driver-rejected idles (`< 0`, exposed as `rejected_count`),
-  tied DT deep-idle residencies are separated via
-  `max(res_ns, 3 * exit_latency_ns)` with `s2idle` sentinels capped at
-  1 s, and initial `lambda` starts closer to ARM64 equilibrium
-  (`1024 << 8`). Live telemetry and tunables live under
-  `/sys/devices/system/cpu/nap/`.
+  SGD. For MediaTek `mtk_lpm` (where active-display deep states reject
+  99-100% of entries and return `< 0`, skipping `reflect()`), `v0.6.7-fp`
+  tracks per-CPU, per-state exponential rejection backoff (`2 ms..512 ms`)
+  and takes an `O(states)` fast step-down without re-running the MLP,
+  clearing cooldown for `1..entered` as soon as a deeper state succeeds.
+  It also evaluates avoidable latency, overshoots, and `state_entries`
+  against the actual entered state in `reflect()`, separates tied DT
+  deep-idle residencies via `max(res_ns, 3 * exit_latency_ns)`, skips
+  suspend-only `s2idle` sentinels (`>= 3600 s`), and reports overshoot
+  and latency stats over completed idles (`selects - rejected`). Live
+  telemetry and tunables live under `/sys/devices/system/cpu/nap/`.
 - `cpufreq-reflex-0.4.0-6.12.patch` adds Masahito S's Reflex `v0.4.0`
   governor as a built-in (`bool`) option alongside `schedutil` and vendor
   governors (`sugov_ext`). Making it built-in removes the need for new

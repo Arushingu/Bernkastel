@@ -165,11 +165,11 @@ for cfg in MQ_IOSCHED_ADIOS MQ_IOSCHED_DEFAULT_ADIOS IOSCHED_BFQ MQ_IOSCHED_DEAD
   kconfig_set "CONFIG_$cfg" y
 done
 
-# CPUIdle NAP v0.6.6-fp (default) + TEO fallback + Reflex v0.4.0 CPUFreq
+# CPUIdle NAP v0.6.7-fp (default) + TEO fallback + Reflex v0.4.0 CPUFreq
 apply_patch_once "$BERNKASTEL/patches/cpuidle-teo-default-6.12.patch" \
   drivers/cpuidle/governors/teo.c '^[[:space:]]*\.rating =[[:space:]]*21,' "TEO"
 apply_patch_once "$BERNKASTEL/patches/cpuidle-nap-arm64-6.12.patch" \
-  drivers/cpuidle/governors/nap/nap.c 'NAP_VERSION' "NAP v0.6.6-fp"
+  drivers/cpuidle/governors/nap/nap.c 'NAP_VERSION' "NAP v0.6.7-fp"
 apply_patch_once "$BERNKASTEL/patches/cpufreq-reflex-0.4.0-6.12.patch" \
   drivers/cpufreq/cpufreq_reflex.c 'CPUFREQ_REFLEX_VERSION' "Reflex v0.4.0"
 for cfg in CPU_IDLE_GOV_TEO CPU_IDLE_GOV_NAP CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_REFLEX; do
