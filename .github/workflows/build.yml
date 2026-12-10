@@ -28,7 +28,7 @@ on:
         type: boolean
         default: true
       use_perf_tuning:
-        description: "Performance tuning (BFQ/Kyber/deadline, schedutil, ZRAM LZ4, ARM64 NEON AES-BS/NHPoly1305)"
+        description: "Performance tuning (BFQ/Kyber/deadline, schedutil, WQ power-efficient, ZRAM LZ4, ARM64 NEON AES-BS/NHPoly1305)"
         required: false
         type: boolean
         default: true
@@ -132,7 +132,7 @@ on:
         type: boolean
         default: true
       cve_2026_43499_patch:
-        description: "Apply the CVE-2026-43499 rtmutex fix chain"
+        description: "Apply CVE-2026-43499 rtmutex fix + curated 6.12.39+ KMI-safe binder, futex, and f2fs fixes"
         required: false
         type: boolean
         default: true
@@ -146,6 +146,9 @@ jobs:
       managerVer: ${{ steps.manager.outputs.managerVer }}
       nomountTag: ${{ steps.nomount.outputs.name }}
       nomountCommit: ${{ steps.nomount.outputs.commit }}
+      kpmSha256: ${{ steps.kpm.outputs.kpmSha256 }}
+      kpmDate: ${{ steps.kpm.outputs.kpmDate }}
+      kpmUrl: ${{ steps.kpm.outputs.kpmUrl }}
 
     steps:
       - name: Checkout
@@ -232,6 +235,11 @@ jobs:
         continue-on-error: true
         run: bash scripts/build_nomount_dev.sh nomount-module
 
+      - name: Fetch SukiSU KPM runtime module
+        id: kpm
+        continue-on-error: true
+        run: bash scripts/fetch_kpm_module.sh kpm-artifacts
+
       - name: Summarize companion packages
         if: always()
         run: |
@@ -274,6 +282,21 @@ jobs:
             NOMOUNT_DETAILS="unavailable (build failed)"
           fi
 
+          KPM_OUTCOME="${{ steps.kpm.outcome }}"
+          KPM_TAG="${{ steps.kpm.outputs.kpmTag }}"
+          KPM_DATE="${{ steps.kpm.outputs.kpmDate }}"
+          KPM_SHA="${{ steps.kpm.outputs.kpmSha256 }}"
+          KPM_URL="${{ steps.kpm.outputs.kpmUrl }}"
+          if [ "$KPM_OUTCOME" = "success" ] && [ -n "$KPM_SHA" ]; then
+            KPM_STATUS="\`ok\`"
+            KPM_TAG_TXT="\`${KPM_TAG:-kpm-ci}\`"
+            [ -n "$KPM_URL" ] && KPM_TAG_TXT="[\`${KPM_TAG:-kpm-ci}\`](${KPM_URL})"
+            KPM_DETAILS="\`kpm-android16-6.12.ko\` (${KPM_TAG_TXT}, ${KPM_DATE:-unknown}, \`sha256:${KPM_SHA:0:12}...\`)"
+          else
+            KPM_STATUS="\`failed\`"
+            KPM_DETAILS="unavailable (download failed)"
+          fi
+
           {
             echo "## Companion packages"
             echo ""
@@ -281,6 +304,7 @@ jobs:
             echo "| :--- | :--- | :--- |"
             echo "| SukiSU-Nova Manager | ${MANAGER_STATUS} | ${MANAGER_DETAILS} |"
             echo "| NoMount module | ${NOMOUNT_STATUS} | ${NOMOUNT_DETAILS} |"
+            echo "| SukiSU KPM module | ${KPM_STATUS} | ${KPM_DETAILS} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload manager APK
@@ -297,6 +321,14 @@ jobs:
         with:
           name: NoMount-${{ steps.nomount.outputs.name }}
           path: nomount-module/
+          if-no-files-found: warn
+
+      - name: Upload KPM runtime module
+        if: steps.kpm.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: SukiSU-KPM-android16-6.12
+          path: kpm-artifacts/*.ko
           if-no-files-found: warn
 
   build-kernel:
@@ -507,12 +539,35 @@ jobs:
           }
           echo "ACTUAL_SUBLEVEL=38" >> "$GITHUB_ENV"
 
-      - name: Apply CVE-2026-43499 rtmutex fix
+      - name: Apply CVE-2026-43499 rtmutex and 6.12.39+ stable fixes
         if: inputs.cve_2026_43499_patch
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
+          sec_fail() { echo "::error::$1"; exit 1; }
+
           bash "$GITHUB_WORKSPACE/security_patch/apply_cve_2026_43499.sh" \
             "$ACTUAL_SUBLEVEL" "$GITHUB_WORKSPACE/security_patch"
+
+          apply_patch_once "$GITHUB_WORKSPACE/patches/stable-fixes-6.12.patch" \
+            drivers/android/binder.c 'binder_free_txn_fixups\(t_outdated\);' \
+            "6.12.39+ stable binder/futex/f2fs fixes"
+          grep -q 'binder_free_txn_fixups(t_outdated);' drivers/android/binder.c \
+            || sec_fail "Binder TF_UPDATE_TXN fixup leak fix missing"
+          grep -q 'futex_get_robust_list_common' kernel/futex/syscalls.c \
+            || sec_fail "Futex get_robust_list exec race fix missing"
+          grep -q 'futexes\[0\]\.w\.flags != futexes\[1\]\.w\.flags' kernel/futex/syscalls.c \
+            || sec_fail "Futex sys_futex_requeue flags check missing"
+          grep -q 'task = READ_ONCE(q->task);' kernel/futex/requeue.c \
+            || sec_fail "Futex requeue-PI UAF fix missing"
+          grep -q 'exiting = NULL;' kernel/futex/pi.c \
+            || sec_fail "Futex lock_pi retry exiting reset missing"
+          grep -q '!(uval & FUTEX_WAITERS)' kernel/futex/core.c \
+            || sec_fail "Futex robust exit race fix missing"
+          grep -q 'goto repeat;' fs/f2fs/compress.c \
+            || sec_fail "F2FS compress truncate/writeback race fix missing"
+          echo "CVE-2026-43499 + 9 curated 6.12.39+ stable fixes applied"
 
       - name: Fix glibc 2.38 compatibility
         working-directory: ${{ env.KERNEL_ROOT }}/common
@@ -1000,6 +1055,7 @@ jobs:
           done
           kconfig_enable_if_defined CONFIG_BFQ_GROUP_IOSCHED
           kconfig_enable_if_defined CONFIG_CPU_FREQ_GOV_SCHEDUTIL
+          kconfig_enable_if_defined CONFIG_WQ_POWER_EFFICIENT_DEFAULT
           for cfg in NET_SCH_FQ_CODEL NET_SCH_CAKE; do
             kconfig_set "CONFIG_$cfg" y
           done
@@ -1019,6 +1075,9 @@ jobs:
           fi
           if kconfig_is_defined CPU_FREQ_GOV_SCHEDUTIL; then
             grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' "$DEFCONFIG" || perf_fail "schedutil missing"
+          fi
+          if kconfig_is_defined WQ_POWER_EFFICIENT_DEFAULT; then
+            grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' "$DEFCONFIG" || perf_fail "WQ_POWER_EFFICIENT_DEFAULT missing"
           fi
           if kconfig_is_defined ZRAM_DEF_COMP_LZ4; then
             grep -q '^CONFIG_ZRAM_DEF_COMP_LZ4=y$' "$DEFCONFIG" || perf_fail "ZRAM LZ4 default missing"
@@ -1720,6 +1779,7 @@ jobs:
               CONFIG_IOSCHED_BFQ CONFIG_CPU_FREQ_GOV_SCHEDUTIL; do
               require "$sym" any
             done
+            require CONFIG_WQ_POWER_EFFICIENT_DEFAULT y
             require CONFIG_ZRAM_DEF_COMP_LZ4 y
             require CONFIG_ZRAM_DEF_COMP '"lz4"'
             require CONFIG_CRYPTO_AES_ARM64_BS y
@@ -1830,6 +1890,27 @@ jobs:
               echo "::error::USB HID minimum polling patch is missing"
               FAIL=1
             }
+          fi
+          if [ "${{ inputs.cve_2026_43499_patch }}" = "true" ]; then
+            grep -q 'binder_free_txn_fixups(t_outdated);' \
+              "$KERNEL_ROOT/common/drivers/android/binder.c" || {
+              echo "::error::6.12.39+ binder fix is missing"
+              FAIL=1
+            }
+            grep -q 'futex_get_robust_list_common' \
+              "$KERNEL_ROOT/common/kernel/futex/syscalls.c" || {
+              echo "::error::6.12.39+ futex syscalls fix is missing"
+              FAIL=1
+            }
+            grep -q 'goto repeat;' \
+              "$KERNEL_ROOT/common/fs/f2fs/compress.c" || {
+              echo "::error::6.12.39+ f2fs compress race fix is missing"
+              FAIL=1
+            }
+          fi
+          if grep -qsE '^[[:space:]]*config[[:space:]]+KPM([[:space:]]|$)' \
+            "$KERNEL_ROOT/KernelSU/kernel/Kconfig"; then
+            require CONFIG_KPM y
           fi
 
           if [ "$FAIL" -ne 0 ]; then
@@ -1955,12 +2036,23 @@ jobs:
           name: NoMount-${{ needs.get-manager.outputs.nomountTag }}
           path: release-assets/nomount
 
+      - name: Download KPM module for release
+        if: inputs.publish_release && needs.get-manager.outputs.kpmSha256 != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: SukiSU-KPM-android16-6.12
+          path: release-assets/kpm
+
       - name: Publish GitHub Release
         id: publish_release
         if: inputs.publish_release
         env:
           GH_TOKEN: ${{ github.token }}
           NOMOUNT_TAG: ${{ needs.get-manager.outputs.nomountTag }}
+          KPM_DATE: ${{ needs.get-manager.outputs.kpmDate }}
+          KPM_SHA256: ${{ needs.get-manager.outputs.kpmSha256 }}
+          KPM_URL: ${{ needs.get-manager.outputs.kpmUrl }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -1979,6 +2071,10 @@ jobs:
             NM_ZIP="NoMount-${NOMOUNT_TAG:-latest}.zip"
             (cd "$GITHUB_WORKSPACE/release-assets/nomount" && zip -r "$REL_DIR/$NM_ZIP" ./*)
           fi
+
+          for kpm_ko in "$GITHUB_WORKSPACE"/release-assets/kpm/*.ko; do
+            cp "$kpm_ko" "$REL_DIR/"
+          done
 
           FILES=("$REL_DIR"/*)
           [ "${#FILES[@]}" -gt 0 ] || { echo "::error::No release files staged"; exit 1; }
@@ -2068,9 +2164,16 @@ jobs:
             fi
             echo "| ACK Source | \`6.12.38\` (\`android16-6.12-2025-09\`, ${KERNEL_COMMIT_LINK}) |"
             echo "| Build Config | Bazel/Kleaf, \`--lto=none\`, \`-O2\`, \`HZ=1000\`, \`NO_HZ_IDLE\` |"
-            echo "| SukiSU-Nova | \`${BRANCH:-builtin}\` (${KSU_COMMIT_LINK}) |"
+            echo "| SukiSU-Nova | \`${BRANCH:-builtin}\` (${KSU_COMMIT_LINK}, \`CONFIG_KPM=y\`) |"
             echo "| SUSFS | ${SUSFS_INFO} |"
             echo "| NoMount | ${NOMOUNT_INFO} |"
+            if [ -n "${KPM_SHA256:-}" ]; then
+              if [ -n "${KPM_URL:-}" ]; then
+                echo "| KPM Runtime | [\`kpm-android16-6.12.ko\`](${KPM_URL}) (\`${KPM_DATE:-unknown}\`, companion LKM) |"
+              else
+                echo "| KPM Runtime | \`kpm-android16-6.12.ko\` (\`${KPM_DATE:-unknown}\`, companion LKM) |"
+              fi
+            fi
             echo "| Workflow Run | [\`#${GITHUB_RUN_NUMBER}\`](${RUN_URL}) (\`${GITHUB_SHA:0:12}\`) |"
             echo ""
             echo "### Feature Stack"
@@ -2080,11 +2183,11 @@ jobs:
             echo "| CPU & ISA | ${CPU_OPT_DESC} |"
             echo "| Scheduling & CPUFreq | BORE \`7.0.1r2\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` |"
             echo "| CPU Idle | ${CPUIDLE_DESC} |"
-            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (ZRAM LZ4, NEON AES-BS/NHPoly1305): \`${{ inputs.use_perf_tuning }}\` |"
+            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4, NEON AES-BS/NHPoly1305): \`${{ inputs.use_perf_tuning }}\` |"
             echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks (PMULL CRC32, VM/VFS/sched, evdev RCU, dm-crypt): \`${{ inputs.use_low_latency_tweaks }}\` |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
             echo "| Input & Drivers | USB HID min poll (\`1 ms\` FS / \`125 us\` HS): \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
-            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499: \`${{ inputs.cve_2026_43499_patch }}\` |"
+            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499 + 6.12.39+ binder/futex/f2fs fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo "| Hardening Bypasses | \`init_on_alloc\` off: \`${{ inputs.disable_init_on_alloc }}\` / CPU mitigations & KPTI off: \`${{ inputs.disable_cpu_mitigations }}\` / Mem hardening bypass: \`${{ inputs.disable_mem_hardening }}\` |"
             echo ""
             echo "### Quick Post-Flash Verification"
@@ -2272,11 +2375,11 @@ jobs:
             echo "| :--- | :--- |"
             echo "| CPU & ISA | MT6789 opt + inline LSE: \`${{ inputs.use_mt6789_cpu_opt }}\` |"
             echo "| Sched / CPUFreq / Idle | BORE \`7.0.1r2\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` / CPUIdle: ${CPUIDLE_SUM} |"
-            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning: \`${{ inputs.use_perf_tuning }}\` |"
+            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4): \`${{ inputs.use_perf_tuning }}\` |"
             echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks: \`${{ inputs.use_low_latency_tweaks }}\` |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
             echo "| Input & Drivers | USB HID min poll: \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
-            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499: \`${{ inputs.cve_2026_43499_patch }}\` |"
+            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499 + 6.12.39+ fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo "| Hardening Bypasses | \`init_on_alloc\` off: \`${{ inputs.disable_init_on_alloc }}\` / CPU mitigations off: \`${{ inputs.disable_cpu_mitigations }}\` / Mem hardening bypass: \`${{ inputs.disable_mem_hardening }}\` |"
             if [ "${{ inputs.disable_init_on_alloc }}" = "true" ] \
               || [ "${{ inputs.disable_cpu_mitigations }}" = "true" ] \
