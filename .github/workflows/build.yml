@@ -93,7 +93,7 @@ on:
         type: boolean
         default: true
       cpuidle_governor:
-        description: "Default CPU idle governor (nap = ARM64 fixed-point NN v0.6.6-fp, teo = TEO, stock = menu)"
+        description: "Default CPU idle governor (nap = ARM64 fixed-point NN v0.6.7-fp, teo = TEO, stock = menu)"
         required: false
         type: choice
         default: "nap"
@@ -2113,7 +2113,7 @@ jobs:
           fi
           case "${{ inputs.cpuidle_governor }}" in
             nap)
-              CPUIDLE_DESC="\`nap\` v${NAP_VERSION:-0.6.6-fp} (default, \`rating=25\`; \`teo=21\`, \`menu=20\`)"
+              CPUIDLE_DESC="\`nap\` v${NAP_VERSION:-0.6.7-fp} (default, \`rating=25\`; \`teo=21\`, \`menu=20\`)"
               ;;
             teo)
               CPUIDLE_DESC="\`teo\` (default, \`rating=21\`; \`menu=20\`)"
@@ -2335,7 +2335,7 @@ jobs:
           fi
 
           case "${{ inputs.cpuidle_governor }}" in
-            nap) CPUIDLE_SUM="\`nap\` v${NAP_VER:-0.6.6-fp} (\`rating=25\`, fallback \`teo=21\`)" ;;
+            nap) CPUIDLE_SUM="\`nap\` v${NAP_VER:-0.6.7-fp} (\`rating=25\`, fallback \`teo=21\`)" ;;
             teo) CPUIDLE_SUM="\`teo\` (\`rating=21\`, fallback \`menu=20\`)" ;;
             *)   CPUIDLE_SUM="\`stock\` (\`menu\`)" ;;
           esac
