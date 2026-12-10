@@ -1,0 +1,413 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] stable: Backport curated 6.12.39+ KMI-safe binder, futex, and f2fs fixes
+
+Curated KMI-preserving bugfix and security backports from Linux 6.12.y
+(post-6.12.38) that touch only internal .c implementations without
+altering public headers, struct layouts, or GKI exported symbols:
+
+1. binder: fix is_failure flag for superseded transaction cleanup
+   (upstream 22c135635fdd, stable 60a9f7323ae7)
+2. binder: fix leaked fd fixups on TF_UPDATE_TXN supersede
+   (upstream c4c02084d668, stable 7fd609fb0e9d)
+3. futex: Prevent use-after-free during requeue-PI
+   (upstream b549113738e8, stable a170b9c0dde8)
+4. futex: Don't leak robust_list pointer on exec race
+   (upstream 6b54082c3ed4, stable 3b4222494489)
+5. futex: Clear stale exiting pointer in futex_lock_pi() retry path
+   (upstream 210d36d892de, stable 7475dfad10a0)
+6. futex: Require sys_futex_requeue() to have identical flags
+   (upstream 19f94b390586, stable 027145ace09f)
+7. futex: Prevent robust futex exit race some more
+   (upstream 6d4514ca9cdf, stable 925628656b73)
+8. futex: Prevent rcuwait use-after-free during requeue PI
+   (upstream a3b8d46fe401, stable 244f301759fd)
+9. f2fs: compress: fix to handle race between truncate and writeback
+   (upstream c0337e331b06, stable 305021c93f44)
+
+Note: binder_thread_release() UAF (e63032dc7150), binder_free_transaction()
+UAF / CVE-2026-64468 (d45ef513eed1), and requeue-PI early-wakeup lockup
+(0aacb6d18f76) are already present in ACK android16-6.12-2025-09.
+
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -3134,8 +3134,9 @@ static int binder_proc_transaction(struc
+ 		t_outdated->buffer = NULL;
+ 		buffer->transaction = NULL;
+ 		trace_binder_transaction_update_buffer_release(buffer);
+-		binder_release_entire_buffer(proc, NULL, buffer, false);
++		binder_release_entire_buffer(proc, NULL, buffer, true);
+ 		binder_alloc_free_buf(&proc->alloc, buffer);
++		binder_free_txn_fixups(t_outdated);
+ 		kfree(t_outdated);
+ 		binder_stats_deleted(BINDER_STAT_TRANSACTION);
+ 	}
+
+diff --git a/fs/f2fs/compress.c b/fs/f2fs/compress.c
+--- a/fs/f2fs/compress.c
++++ b/fs/f2fs/compress.c
+@@ -1215,6 +1215,7 @@ int f2fs_truncate_partial_cluster(struct
+ 							log_cluster_size;
+ 	int err;
+ 
++repeat:
+ 	err = f2fs_is_compressed_cluster(inode, start_idx);
+ 	if (err < 0)
+ 		return err;
+@@ -1226,12 +1227,11 @@ int f2fs_truncate_partial_cluster(struct
+ 	/* truncate compressed cluster */
+ 	err = f2fs_prepare_compress_overwrite(inode, &pagep,
+ 						start_idx, &fsdata);
+-
+-	/* should not be a normal cluster */
+-	f2fs_bug_on(F2FS_I_SB(inode), err == 0);
+-
+-	if (err <= 0)
++	if (err < 0)
+ 		return err;
++	else if (err == 0)
++		/* the cluster became non-compressed one due to race case */
++		goto repeat;
+ 
+ 	if (err > 0) {
+ 		struct page **rpages = fsdata;
+
+diff --git a/kernel/futex/core.c b/kernel/futex/core.c
+--- a/kernel/futex/core.c
++++ b/kernel/futex/core.c
+@@ -678,8 +678,11 @@ retry:
+ 		return -1;
+ 
+ 	/*
+-	 * Special case for regular (non PI) futexes. The unlock path in
+-	 * user space has two race scenarios:
++	 * Special case for regular (non PI) futexes. Ordinarily, we do
++	 * not perform any processing here unless the current thread was
++	 * the owner of the futex (by the TID check below).
++	 *
++	 * However, the unlock path has three race scenarios:
+ 	 *
+ 	 * 1. The unlock path releases the user space futex value and
+ 	 *    before it can execute the futex() syscall to wake up
+@@ -688,42 +691,70 @@ retry:
+ 	 * 2. A woken up waiter is killed before it can acquire the
+ 	 *    futex in user space.
+ 	 *
+-	 * In the second case, the wake up notification could be generated
+-	 * by the unlock path in user space after setting the futex value
+-	 * to zero or by the kernel after setting the OWNER_DIED bit below.
+-	 *
+-	 * In both cases the TID validation below prevents a wakeup of
+-	 * potential waiters which can cause these waiters to block
+-	 * forever.
+-	 *
+-	 * In both cases the following conditions are met:
+-	 *
+-	 *	1) task->robust_list->list_op_pending != NULL
+-	 *	   @pending_op == true
+-	 *	2) The owner part of user space futex value == 0
++	 * 3. A woken up waiter is killed in user space after another
++	 *    thread has acquired the futex, but before it can set
++	 *    FUTEX_WAITERS.
++	 *
++	 * Note that, if userspace uses the FUTEX_ROBUST_UNLOCK flag, we
++	 * will not see case 1 here.
++	 *
++	 * In the second and third case, the wake up notification could
++	 * be generated from any of:
++	 *
++	 *    i.   An ordinary futex wakeup after unlock (with or
++	 *         without FUTEX_ROBUST_UNLOCK)
++	 *    ii.  A robust wakeup from another thread's death
++	 *    iii. A previous round through this special case
++	 *
++	 * As a result, the futex world will be in one of four states:
++	 *
++	 *    A. The futex word is 0 (unlocked)
++	 *    B. The futex word is owned by another thread
++	 *       (FUTEX_WAITERS is not set)
++	 *    C. The futex word is owned by another thread
++	 *       (FUTEX_WAITERS set)
++	 *    D. The futex's owner died and OWNER_DIED is set
++	 *       (the owner part of the word is 0)
++	 *
++	 * The key issue is that the kernel usually (at least from
++	 * sources ii. and iii. or when so requested by userspace from
++	 * source i.) only ever wakes *one* waiter at a time. If this
++	 * waiter dies before acquiring the futex (or setting the
++	 * FUTEX_WAITERS bit), the kernel *must* still wake the next
++	 * waiter down the line to uphold the futex invariants and
++	 * avoid lost wakeups. Note we do not need to handle state C,
++	 * as it does not matter to us whether *we* successfully set
++	 * the bit or a third thread did so in the meantime.
++	 *
++	 * Therefore, in these cases we must issue an additional
++	 * futex_wake(). Note however that we *must not* set OWNER_DIED
++	 * here. Our thread is *not* the owner of the futex.
++	 *
++	 * Thus to summarize, the conditions for needing the additional
++	 * futex_wake() are:
++	 *
++	 *	1) @pending_op == true (the thread has not finished the
++	 *	   mutex operation)
++	 *	2) The futex word is in one of the states A, B or D
+ 	 *	3) Regular futex: @pi == false
+ 	 *
+-	 * If these conditions are met, it is safe to attempt waking up a
+-	 * potential waiter without touching the user space futex value and
+-	 * trying to set the OWNER_DIED bit. If the futex value is zero,
+-	 * the rest of the user space mutex state is consistent, so a woken
+-	 * waiter will just take over the uncontended futex. Setting the
+-	 * OWNER_DIED bit would create inconsistent state and malfunction
+-	 * of the user space owner died handling. Otherwise, the OWNER_DIED
+-	 * bit is already set, and the woken waiter is expected to deal with
+-	 * this.
++	 * Note in particular that in all of the states A-D the owner
++	 * portion of the futex word differs from our thread's TID
++	 * (unless the actual owner has the same TID in another PID
++	 * namespace, but we cannot currently distinguish that
++	 * scenario), so this can be a special-case wakeup in the bail
++	 * path of the ordinary TID check.
+ 	 */
+ 	owner = uval & FUTEX_TID_MASK;
+ 
+-	if (pending_op && !pi && !owner) {
+-		futex_wake(uaddr, FLAGS_SIZE_32 | FLAGS_SHARED, 1,
+-			   FUTEX_BITSET_MATCH_ANY);
++	if (owner != task_pid_vnr(curr)) {
++		if (pending_op && !pi && (!owner || !(uval & FUTEX_WAITERS))) {
++			futex_wake(uaddr, FLAGS_SIZE_32 | FLAGS_SHARED, 1,
++				   FUTEX_BITSET_MATCH_ANY);
++		}
+ 		return 0;
+ 	}
+ 
+-	if (owner != task_pid_vnr(curr))
+-		return 0;
+-
+ 	/*
+ 	 * Ok, this dying thread is truly holding a futex
+ 	 * of interest. Set the OWNER_DIED bit atomically
+
+diff --git a/kernel/futex/pi.c b/kernel/futex/pi.c
+--- a/kernel/futex/pi.c
++++ b/kernel/futex/pi.c
+@@ -918,7 +918,7 @@ int fixup_pi_owner(u32 __user *uaddr, st
+ int futex_lock_pi(u32 __user *uaddr, unsigned int flags, ktime_t *time, int trylock)
+ {
+ 	struct hrtimer_sleeper timeout, *to;
+-	struct task_struct *exiting = NULL;
++	struct task_struct *exiting;
+ 	struct rt_mutex_waiter rt_waiter;
+ 	struct futex_hash_bucket *hb;
+ 	struct futex_q q = futex_q_init;
+@@ -934,6 +934,7 @@ int futex_lock_pi(u32 __user *uaddr, uns
+ 	to = futex_setup_timer(time, &timeout, flags, 0);
+ 
+ retry:
++	exiting = NULL;
+ 	ret = get_futex_key(uaddr, flags, &q.key, FUTEX_WRITE);
+ 	if (unlikely(ret != 0))
+ 		goto out;
+
+diff --git a/kernel/futex/requeue.c b/kernel/futex/requeue.c
+--- a/kernel/futex/requeue.c
++++ b/kernel/futex/requeue.c
+@@ -149,8 +149,16 @@ static inline void futex_requeue_pi_comp
+ 	} while (!atomic_try_cmpxchg(&q->requeue_state, &old, new));
+ 
+ #ifdef CONFIG_PREEMPT_RT
+-	/* If the waiter interleaved with the requeue let it know */
+-	if (unlikely(old == Q_REQUEUE_PI_WAIT))
++	/*
++	 * The waiter in futex_requeue_pi_wakeup_sync() can interleave with the
++	 * wake below: It will assign Q_REQUEUE_PI_IN_PROGRESS and here it will
++	 * be updated to Q_REQUEUE_PI_LOCKED (locked = 1). The rcuwait_wait_event()
++	 * will already read Q_REQUEUE_PI_LOCKED and skip the schedule() invocation,
++	 * leading to an access of futex_q::requeue_wait after the waiter returned.
++	 * In this case only we skip the wake here and rely on following wake in
++	 * requeue_pi_wake_futex() to perform the wake if needed.
++	 */
++	if (unlikely(old == Q_REQUEUE_PI_WAIT) && new != Q_REQUEUE_PI_LOCKED)
+ 		rcuwait_wake_up(&q->requeue_wait);
+ #endif
+ }
+@@ -225,18 +233,20 @@ static inline
+ void requeue_pi_wake_futex(struct futex_q *q, union futex_key *key,
+ 			   struct futex_hash_bucket *hb)
+ {
+-	q->key = *key;
++	struct task_struct *task;
+ 
++	q->key = *key;
+ 	__futex_unqueue(q);
+ 
+ 	WARN_ON(!q->rt_waiter);
+ 	q->rt_waiter = NULL;
+ 
+ 	q->lock_ptr = &hb->lock;
++	task = READ_ONCE(q->task);
+ 
+ 	/* Signal locked state to the waiter */
+ 	futex_requeue_pi_complete(q, 1);
+-	wake_up_state(q->task, TASK_NORMAL);
++	wake_up_state(task, TASK_NORMAL);
+ }
+ 
+ /**
+
+diff --git a/kernel/futex/syscalls.c b/kernel/futex/syscalls.c
+--- a/kernel/futex/syscalls.c
++++ b/kernel/futex/syscalls.c
+@@ -40,6 +40,56 @@ SYSCALL_DEFINE2(set_robust_list, struct
+ 	return 0;
+ }
+ 
++static inline void __user *futex_task_robust_list(struct task_struct *p, bool compat)
++{
++#ifdef CONFIG_COMPAT
++	if (compat)
++		return p->compat_robust_list;
++#endif
++	return p->robust_list;
++}
++
++static void __user *futex_get_robust_list_common(int pid, bool compat)
++{
++	struct task_struct *p = current;
++	void __user *head;
++	int ret;
++
++	scoped_guard(rcu) {
++		if (pid) {
++			p = find_task_by_vpid(pid);
++			if (!p)
++				return (void __user *)ERR_PTR(-ESRCH);
++		}
++		get_task_struct(p);
++	}
++
++	/*
++	 * Hold exec_update_lock to serialize with concurrent exec()
++	 * so ptrace_may_access() is checked against stable credentials
++	 */
++	ret = down_read_killable(&p->signal->exec_update_lock);
++	if (ret)
++		goto err_put;
++
++	ret = -EPERM;
++	if (!ptrace_may_access(p, PTRACE_MODE_READ_REALCREDS))
++		goto err_unlock;
++
++	head = futex_task_robust_list(p, compat);
++
++	up_read(&p->signal->exec_update_lock);
++	put_task_struct(p);
++
++	return head;
++
++err_unlock:
++	up_read(&p->signal->exec_update_lock);
++err_put:
++	put_task_struct(p);
++	return (void __user *)ERR_PTR(ret);
++}
++
+ /**
+  * sys_get_robust_list() - Get the robust-futex list head of a task
+  * @pid:	pid of the process [zero for current task]
+@@ -50,36 +100,14 @@ SYSCALL_DEFINE3(get_robust_list, int, pi
+ 		struct robust_list_head __user * __user *, head_ptr,
+ 		size_t __user *, len_ptr)
+ {
+-	struct robust_list_head __user *head;
+-	unsigned long ret;
+-	struct task_struct *p;
+-
+-	rcu_read_lock();
+-
+-	ret = -ESRCH;
+-	if (!pid)
+-		p = current;
+-	else {
+-		p = find_task_by_vpid(pid);
+-		if (!p)
+-			goto err_unlock;
+-	}
+-
+-	ret = -EPERM;
+-	if (!ptrace_may_access(p, PTRACE_MODE_READ_REALCREDS))
+-		goto err_unlock;
++	struct robust_list_head __user *head = futex_get_robust_list_common(pid, false);
+ 
+-	head = p->robust_list;
+-	rcu_read_unlock();
++	if (IS_ERR(head))
++		return PTR_ERR(head);
+ 
+ 	if (put_user(sizeof(*head), len_ptr))
+ 		return -EFAULT;
+ 	return put_user(head, head_ptr);
+-
+-err_unlock:
+-	rcu_read_unlock();
+-
+-	return ret;
+ }
+ 
+ long do_futex(u32 __user *uaddr, int op, u32 val, ktime_t *timeout,
+@@ -433,6 +461,14 @@ SYSCALL_DEFINE4(futex_requeue,
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * For now mandate both flags are identical, like the sys_futex()
++	 * interface has. If/when we merge the variable sized futex support,
++	 * that patch can modify this test to allow a difference in size.
++	 */
++	if (futexes[0].w.flags != futexes[1].w.flags)
++		return -EINVAL;
++
+ 	cmpval = futexes[0].w.val;
+ 
+ 	return futex_requeue(u64_to_user_ptr(futexes[0].w.uaddr), futexes[0].w.flags,
+@@ -457,36 +493,14 @@ COMPAT_SYSCALL_DEFINE3(get_robust_list,
+ 			compat_uptr_t __user *, head_ptr,
+ 			compat_size_t __user *, len_ptr)
+ {
+-	struct compat_robust_list_head __user *head;
+-	unsigned long ret;
+-	struct task_struct *p;
+-
+-	rcu_read_lock();
+-
+-	ret = -ESRCH;
+-	if (!pid)
+-		p = current;
+-	else {
+-		p = find_task_by_vpid(pid);
+-		if (!p)
+-			goto err_unlock;
+-	}
++	struct compat_robust_list_head __user *head = futex_get_robust_list_common(pid, true);
+ 
+-	ret = -EPERM;
+-	if (!ptrace_may_access(p, PTRACE_MODE_READ_REALCREDS))
+-		goto err_unlock;
+-
+-	head = p->compat_robust_list;
+-	rcu_read_unlock();
++	if (IS_ERR(head))
++		return PTR_ERR(head);
+ 
+ 	if (put_user(sizeof(*head), len_ptr))
+ 		return -EFAULT;
+ 	return put_user(ptr_to_compat(head), head_ptr);
+-
+-err_unlock:
+-	rcu_read_unlock();
+-
+-	return ret;
+ }
+ #endif /* CONFIG_COMPAT */
+ 
