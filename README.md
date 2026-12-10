@@ -1,17 +1,12 @@
 # Bernkastel
 
-[![Build Bernkastel 6.12.38](https://github.com/Arushingu/Bernkastel/actions/workflows/build.yml/badge.svg)](https://github.com/Arushingu/Bernkastel/actions/workflows/build.yml)
-![Kernel 6.12.38 GKI](https://img.shields.io/badge/Kernel-6.12.38_GKI-blue)
-![Arch arm64](https://img.shields.io/badge/Arch-arm64-informational)
-[![License GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-green)](LICENSE)
-
 Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI `6.12.38`** (`android16-6.12-2025-09`, `arm64`) kernel with SukiSU-Nova, SUSFS, BORE, Reflex, NAP, ADIOS, BBRv3, and low-latency tuning.
 
 | Base | Value |
 | :--- | :--- |
 | **Kernel** | Google ACK `common-android16-6.12-2025-09` (`6.12.38`, `arm64`) |
 | **Build** | Bazel/Kleaf, `--lto=none`, `-O2`, `HZ=1000`, `NO_HZ_IDLE`, localversion `-Bernkastel-g<sha7>` |
-| **Target CPU tuning** | ARMv8.2-A (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` + unconditional inline LSE atomics, e.g. MT6789 / Helio G200; disable `use_mt6789_cpu_opt` on ARMv8.0-only SoCs) |
+| **Target CPU tuning** | ARMv8.2-A (`-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` + unconditional inline LSE atomics for Cortex-A76/A55 SoCs such as MT6789; disable `use_mt6789_cpu_opt` on ARMv8.0-only SoCs) |
 | **Root & hiding** | SukiSU-Nova HEAD (`builtin` with SUSFS, `main` without), SUSFS (`gki-android16-6.12-dev`), Baseband Guard (BBG), NoMount |
 | **Packaging** | AnyKernel3 zip (repacks the device's existing `boot` image) |
 
@@ -114,7 +109,7 @@ Held-out 10,000-idle C simulation comparing the fixed-point ARM64 NAP governor a
 | Deep Background Sleep | `17.6%` / `429.0 us` / `41.7` | `15.3%` / `210.5 us` / `34.5` |
 | Regime Shifts | `5.2%` / `91.5 us` / `92.2` | `4.9%` / `51.4 us` / `50.8` |
 
-Under an adversarial Poisson arrival stream, NAP cuts overshoot from `28.7%` to `4.2%` and average avoidable wakeup latency by `7.3x` (`24.0 us` -> `3.3 us`). On a live **MT6789 / Helio G200** (`mtk_lpm` 8-state `WFI`..`s2idle` table), NAP recorded `0.9%` overshoot (`9 permil`), `5.8 us` average avoidable latency, and `25%` short-circuit rate across `9.6M` idle selections.
+Under an adversarial Poisson arrival stream, NAP cuts overshoot from `28.7%` to `4.2%` and average avoidable wakeup latency by `7.3x` (`24.0 us` -> `3.3 us`). On a live **MT6789** (`mtk_lpm` 8-state `WFI`..`s2idle` table), NAP recorded `0.9%` overshoot (`9 permil`), `5.8 us` average avoidable latency, and `25%` short-circuit rate across `9.6M` idle selections.
 
 ### Post-Flash Verification Cheatsheet
 
