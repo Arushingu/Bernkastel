@@ -29,7 +29,7 @@ Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI 
 - **BORE `7.0.1r2` (testing):** burst-oriented EEVDF/fair scheduler tuning, with per-task state relocated to KABI slot 8 (`scripts/bore_kabi/`) so `task_struct` and `module_layout` CRCs stay KMI-compatible with stock vendor modules.
 - **Reflex `v0.4.0` CPUFreq governor (built-in):** `schedutil` plus a measured fast path for rising load. Measures real demand from `kcpustat` idle time and scales to the Energy Model optimal speed within one tick (`1 ms` at `HZ=1000`) after idle instead of waiting for PELT ramp-up. Built alongside `schedutil` and vendor governors (such as MediaTek `sugov_ext`) so it can be switched live without interfering with vendor boot init.
 - **NAP `v0.6.6-fp` CPU idle governor (default, `rating = 25`):** clean-room pure-integer fixed-point (Q4.12 / Q16) ARM64 implementation of the survival-distribution Neural Adaptive Predictor architecture. Uses 11 features (7 time features with 16-knot piecewise-linear octave embeddings + 4 dense system features), a compact ~4.2 KB/CPU MLP (`16` ReLU hidden units, `16` survival bins) initialized with pretrained mobile prior weights, `O(bins + states)` exact `E + lambda * L` cost minimization, a per-CPU `budget_ppm` latency controller, and masked cross-entropy online SGD deferred to `select()`. Calibrated for MediaTek `mtk_lpm`: evaluates `avoid_ns`, overshoots, and `state_entries` against the actual entered state in `reflect()` (preventing false `lambda` inflation on demoted cluster/SoC states), detects driver-rejected idles (`< 0`) cleanly with `rejected_count`, separates tied DT deep-idle residencies (`max(res_ns, 3 * exit_latency_ns)`), and caps `s2idle` sentinel residencies. Runs safely inside ARM64 `do_idle()` with IRQs disabled (zero FPU/NEON), while keeping `teo` (`rating = 21`) and `menu` (`rating = 20`) built in for live switching.
-- **Low-latency scheduler/timer defaults:** `HZ=1000`, `sysctl_sched_migration_cost=300us`, `CONFIG_PID_IN_CONTEXTIDR=n`, and `CONFIG_WQ_WATCHDOG=n`.
+- **Low-latency & idle-efficiency defaults:** `HZ=1000`, `CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y` (unbound power-efficient workqueues to keep big cores asleep alongside NAP), `sysctl_sched_migration_cost=300us`, `CONFIG_PID_IN_CONTEXTIDR=n`, and `CONFIG_WQ_WATCHDOG=n`.
 
 ### Memory, Storage & I/O
 - **ADIOS `4.0.0-rc1` (testing):** default multi-queue I/O scheduler with automatic `blk-wbt` disable on attach/detach (`adios-disable-wbt-6.12.patch`, matching BFQ); falls back to BFQ (SQ) / `mq-deadline` (MQ) when `use_adios_default` is off.
@@ -46,9 +46,9 @@ Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI 
 - **Extra built-in drivers:** native `NTFS3` (LZX/XPRESS + POSIX ACL) and Xbox/Nintendo/Logitech/HID gamepad force-feedback & controller support.
 
 ### Root, Containers & Security Fixes
-- **SukiSU-Nova + SUSFS + BBG + NoMount:** includes SUSFS KMI/context normalizers and compile-time `scripts/kallsyms.c` filter sanitization (`scripts/susfs_fixes/apply.sh`).
+- **SukiSU-Nova + KPM + SUSFS + BBG + NoMount:** includes SUSFS KMI/context normalizers, compile-time `scripts/kallsyms.c` filter sanitization (`scripts/susfs_fixes/apply.sh`), built-in `CONFIG_KPM=y` (`sukisu_kpm_bridge`), and the verified `kpm-android16-6.12.ko` companion runtime module (no binary `Image` patching required).
 - **Containers:** Droidspaces (`SYSVIPC`, `IPC_NS`, `PID_NS`, `USER_NS`, `MACVLAN`, `DEVTMPFS`, netfilter/IPSet; `CONFIG_CGROUP_PIDS` stays off to preserve GKI 6.12 kABI) and `NTSync`.
-- **Security fixes:** CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain.
+- **Security & stability backports:** CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain plus 9 curated `6.12.39+` KMI-safe upstream fixes (`patches/stable-fixes-6.12.patch`) covering Binder `TF_UPDATE_TXN` fd-leak/cleanup bugs, Futex requeue-PI UAFs, `get_robust_list` exec races, `sys_futex_requeue` flag mismatch UAF, robust-futex exit wakeup races, and an F2FS compressed-cluster truncate/writeback `BUG_ON` race.
 
 Patch sources, design notes, and SHA256 checksums are documented in [patches/README.md](patches/README.md).
 
@@ -62,7 +62,7 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 
 | Category | Input | Default | Purpose |
 | :--- | :--- | :---: | :--- |
-| **Release** | `publish_release` | `false` | Publish AnyKernel3 zip, SukiSU manager APK, and NoMount zip to [Releases](https://github.com/Arushingu/Bernkastel/releases) |
+| **Release** | `publish_release` | `false` | Publish AnyKernel3 zip, SukiSU manager APK, NoMount zip, and `kpm-android16-6.12.ko` to [Releases](https://github.com/Arushingu/Bernkastel/releases) |
 | **Root & hiding** | `enable_susfs` | `true` | SUSFS root hiding (`gki-android16-6.12-dev`) |
 | | `use_bbg` | `true` | Baseband Guard integration |
 | | `use_nomount` | `true` | NoMount metamodule integration |
@@ -74,7 +74,7 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 | | `use_mthp_64k` | `true` | Enable 64 KB anonymous mTHP by default (`ARM64_CONTPTE`) |
 | | `use_thp_advise` | `true` | Default shmem/tmpfs THP policy to `ADVISE` |
 | | `use_zstd_update` | `true` | Update kernel `lib/zstd` to `1.5.6` |
-| **Tuning & Network** | `use_perf_tuning` | `true` | BFQ/Kyber/deadline, `schedutil`, ZRAM LZ4, ARM64 NEON AES-BS/NHPoly1305 |
+| **Tuning & Network** | `use_perf_tuning` | `true` | BFQ/Kyber/deadline, `schedutil`, `WQ_POWER_EFFICIENT_DEFAULT`, ZRAM LZ4, ARM64 NEON AES-BS/NHPoly1305 |
 | | `use_low_latency_tweaks` | `true` | No CONTEXTIDR/`wq_watchdog`, CRC32 PMULL, VM/VFS/sched defaults, `evdev` RCU, `dm-crypt` |
 | | `use_net_enhance` | `true` | BBRv3 (`bbr3`) + `fq` defaults, TCP low-latency, CAKE/PIE, IPv6 NAT, WireGuard, CIFS |
 | | `use_lifo_accept` | `true` | LIFO `accept()` wakeup order |
@@ -83,7 +83,7 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 | | `use_extra_drivers` | `true` | Built-in `NTFS3` + Xbox/Nintendo/Logitech/HID gamepad FF drivers |
 | **Containers & Fixes** | `use_droidspaces` | `true` | Droidspaces container kernel config |
 | | `use_ntsync` | `true` | NTSync driver (requires `use_droidspaces`) |
-| | `cve_2026_43499_patch` | `true` | CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain |
+| | `cve_2026_43499_patch` | `true` | CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain + 9 curated `6.12.39+` binder/futex/f2fs fixes |
 | **Hardening Bypasses** | `disable_init_on_alloc` | `true` | Disable `CONFIG_INIT_ON_ALLOC_DEFAULT_ON` *(reduces security)* |
 | | `disable_cpu_mitigations` | `true` | Default `mitigations=off` + `kpti=off` *(reduces security)* |
 | | `disable_mem_hardening` | `true` | Disable UBSAN + bypass SLUB freelist/stack-zero/usercopy/KFENCE/KASAN *(reduces security)* |
@@ -116,10 +116,11 @@ Under an adversarial Poisson arrival stream, NAP cuts overshoot from `28.7%` to 
 Run after booting to verify that the compiled kernel stack and runtime governors are active:
 
 ```sh
-# Kernel banner, CPUIdle, CPUFreq, TCP congestion + qdisc, block I/O scheduler, 64 KB mTHP
+# Kernel banner, CPUIdle, CPUFreq, WQ power-efficient, TCP + qdisc, 64 KB mTHP
 su -c 'uname -a; \
   echo "cpuidle: $(cat /sys/devices/system/cpu/cpuidle/current_governor)"; \
   echo "cpufreq: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor) [$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors)]"; \
+  echo "wq_pe:   $(cat /sys/module/workqueue/parameters/power_efficient)"; \
   echo "net:     $(sysctl -n net.ipv4.tcp_congestion_control) / $(sysctl -n net.core.default_qdisc)"; \
   echo "mthp64k: $(cat /sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled)"'
 
@@ -174,7 +175,7 @@ If a build fails to boot or causes instability, restore the stock `boot` image i
 
 ### KMI Preservation Notes
 Several stock options intentionally remain unchanged to avoid breaking MODVERSIONS CRCs with stock vendor modules:
-- `--lto=none` (avoids `CONFIG_RUST` + vendor module ABI mismatches on `android16-6.12-2025-09`).
+- `--lto=none` (on `android16-6.12-2025-09`, `config RUST` depends on `!DEBUG_INFO_BTF || (PAHOLE_HAS_LANG_EXCLUDE && !LTO)`; enabling ThinLTO disables `CONFIG_RUST`, swaps ashmem/binder drivers, and breaks stock vendor module ABI/CFI compatibility).
 - `CONFIG_SOFTLOCKUP_DETECTOR=y` (unsetting it disables `CONFIG_GENERIC_IRQ_STAT_SNAPSHOT`, shrinking `struct irqstat` inside `struct irq_desc` and breaking IRQ flow-handler symbol CRCs).
 - `CONFIG_CGROUP_PIDS=n` (enabling it alters `struct css_set` / cgroup kABI).
 - Memory-hardening bypasses keep `CONFIG_HARDENED_USERCOPY=y`, `CONFIG_KASAN_HW_TAGS=y`, `CONFIG_KFENCE=y`, `CONFIG_SLAB_FREELIST_HARDENED=y`, and `CONFIG_SLAB_FREELIST_RANDOM=y` enabled in Kconfig while bypassing their runtime/private paths.

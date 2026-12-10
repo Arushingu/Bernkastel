@@ -27,6 +27,7 @@ matching workflow inputs. They are only applied to
 | `tcp-low-latency-6.12.patch` | Local `net/ipv4/tcp_ipv4.c` and `net/core/hotdata.c` defaults: `tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, and `netdev_max_backlog=4096` | `acaae2261b5b66262aac904e77afb9f86db465a837dd709c91dbb7faf6fec642` |
 | `vm-sched-low-latency-6.12.patch` | Local KMI-safe VM, VFS, and scheduler defaults: THP `defrag=defer+madvise`, MGLRU `lru_gen_min_ttl=HZ` (1000 ms), `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, and `sysctl_sched_migration_cost=300us` | `60122c8bb162bd2d17256d47d13a19b20afc881c02716b49fd2521e60eb59b83` |
 | `arm64-crc32-pmull-6.12.patch` | Backport of Linux 6.13's 4-way interleaved ARM64 PMULL CRC-32/CRC-32C implementation by Ard Biesheuvel (`arch/arm64/lib/crc32.S`, `crc32-glue.c`, `Makefile`) with 6.12 early-boot FPSIMD guards | `f4141c6b5de1a530b7bb3358070ed6845515a281513bef565a2e4b0fe5918be9` |
+| `stable-fixes-6.12.patch` | Curated backport of 9 KMI-safe Linux `6.12.y` (post-`6.12.38`) `.c`-only fixes covering Binder `TF_UPDATE_TXN` cleanup/fd leaks (`60a9f7323ae7`, `7fd609fb0e9d`), Futex requeue-PI/robust/syscall UAF and race fixes (`a170b9c0dde8`, `3b4222494489`, `7475dfad10a0`, `027145ace09f`, `925628656b73`, `244f301759fd`), and F2FS compressed-cluster truncate/writeback race (`305021c93f44`) | `11cc931a2856dafc16d099877a649d3f4eb236ef8b36a86649246b0e513d7287` |
 
 ## Notes
 
@@ -142,3 +143,11 @@ matching workflow inputs. They are only applied to
   dispatches to the 4-way PMULL path only when `len >= 1024`,
   `system_capabilities_finalized()`, `system_supports_fpsimd()`,
   `cpu_have_named_feature(PMULL)`, and `crypto_simd_usable()` all hold.
+- `stable-fixes-6.12.patch` backports 9 upstream `linux-6.12.y` fixes
+  missing from ACK `android16-6.12-2025-09` (`6.12.38`), gated under
+  `cve_2026_43499_patch`. Every hunk modifies internal `.c` paths only
+  (zero header or struct-layout changes, preserving GKI 6.12 KMI).
+  Fixes already merged into ACK `2025-09` (such as
+  `binder_thread_release()` UAF, `binder_free_transaction()` UAF /
+  CVE-2026-64468, and the requeue-PI early-wakeup lockup) and fixes that
+  alter public structs (such as `mm_types.h`) are intentionally excluded.
