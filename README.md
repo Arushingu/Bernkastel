@@ -58,6 +58,8 @@ Patch sources, design notes, and SHA256 checksums are documented in [patches/REA
 
 Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via **Actions** -> **Build Bernkastel 6.12.38** -> **Run workflow**. Every build automatically stamps `-Bernkastel-g<sha7>` and the current UTC timestamp.
 
+For faster incremental iteration on an `x86_64` Linux PC or VPS (~2-3 minute rebuilds with a warm Bazel disk cache), see [docs/LOCAL_BUILD.md](docs/LOCAL_BUILD.md).
+
 ### Workflow Toggles (25 inputs)
 
 | Category | Input | Default | Purpose |
