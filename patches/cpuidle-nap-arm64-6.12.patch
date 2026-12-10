@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] cpuidle: Add fixed-point ARM64 NAP v0.6.6-fp governor (KMI-safe)
+Subject: [PATCH] cpuidle: Add fixed-point ARM64 NAP v0.6.7-fp governor (KMI-safe)
 
 Clean-room integer fixed-point implementation of the Neural Adaptive
 Predictor (NAP) survival-distribution cpuidle governor architecture
@@ -10,22 +10,28 @@ targeting Android 16 GKI 6.12.38 (ARM64):
   2^24 ns) plus 4 standardized dense features (timer/tick ratio, busy
   CPU count, IRQ wakeup flag, and early non-timer wakeup flag).
 - Compact L1D-friendly Q4.12 fixed-point MLP (16 hidden ReLU units,
-  16 survival probability outputs, ~4.2 KB per CPU) with pretrained
+  16 survival probability outputs, ~4.3 KB per CPU) with pretrained
   mobile prior weights and exact 257-entry Q16 sigmoid LUT.
 - O(bins + states) exact integration of expected energy E and expected
   avoidable wakeup latency L via prefix sums, separating tied DT
   target_residency_ns states (such as MT6789 mcusysoff..system_bus all
   declaring 4000 us with 1.05..4.10 ms exit latencies) via
-  max(res_ns, 3 * exit_latency_ns) and capping energy integration for
-  s2idle sentinel residencies.
+  max(res_ns, 3 * exit_latency_ns) and skipping suspend-only sentinel
+  states (residency >= 1 h, e.g. s2idle) during runtime idle.
 - Per-CPU closed-loop budget_ppm latency controller (default 4000 ppm)
   and masked cross-entropy online SGD deferred to select() so wakeup
   reflect() stays minimal, evaluating latency/overshoot against the
-  actual entered state returned to reflect() and accounting for
-  driver-rejected idles (index < 0).
-- Pure 16/32/64-bit integer arithmetic with zero FPU/SIMD usage, safe
-  under irqs_disabled() in ARM64 do_idle(), with rating=25 (above TEO
-  and menu) and zero kernel struct or GKI KMI changes.
+  actual entered state returned to reflect().
+- Rejection-aware fast step-down with per-state exponential backoff
+  (2 ms..512 ms): when a cpuidle driver (such as MediaTek mtk_lpm)
+  rejects a requested state (enter() < 0, skipping reflect()), the next
+  select() backs off that state per CPU and steps straight down to the
+  deepest ready state without spinning in do_idle(), clearing cooldown
+  as soon as a deeper state succeeds.
+- Pure 16/32/64-bit integer arithmetic with zero FPU/SIMD usage and no
+  signed negative shifts (UBSAN-clean), safe under irqs_disabled() in
+  ARM64 do_idle(), with rating=25 (above TEO and menu) and zero kernel
+  struct or GKI KMI changes.
 
 diff --git a/drivers/cpuidle/Kconfig b/drivers/cpuidle/Kconfig
 index cac5997..20456a3 100644
@@ -72,7 +78,7 @@ new file mode 100644
 index 0000000..b03a7f5
 --- /dev/null
 +++ b/drivers/cpuidle/governors/nap/nap.c
-@@ -0,0 +1,1052 @@
+@@ -0,0 +1,1146 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nap.c - Fixed-point Neural Adaptive Predictor (NAP) cpuidle governor
@@ -117,13 +123,16 @@ index 0000000..b03a7f5
 +#include "nap.h"
 +#include "nap_weights.h"
 +
-+#define NAP_VERSION		"0.6.6-fp"
++#define NAP_VERSION		"0.6.7-fp"
 +#define NAP_RATING		25
 +
 +#define NAP_LAMBDA_INIT_Q8	(1024ULL << 8)
 +#define NAP_LAMBDA_MIN_Q8	(1ULL << 8)
 +#define NAP_LAMBDA_MAX_Q8	(65536ULL << 8)
 +#define NAP_MAX_EFF_RES_NS	1000000000ULL	/* 1 s cap for energy model */
++#define NAP_SENTINEL_RES_NS	(3600ULL * NSEC_PER_SEC) /* s2idle sentinel */
++#define NAP_REJ_BACKOFF_MIN_US	2000U		/* 2 ms initial backoff */
++#define NAP_REJ_BACKOFF_MAX_US	512000U		/* 512 ms max backoff */
 +
 +/* Representative idle durations (ns) for the 17 survival intervals */
 +static const u64 nap_bin_rep_ns[NAP_N_BINS] = {
@@ -248,6 +257,13 @@ index 0000000..b03a7f5
 +	d->power_gen = atomic_read(&nap_power_gen);
 +}
 +
++static inline bool nap_is_sentinel_state(struct cpuidle_driver *drv, int s)
++{
++	return s > 0 &&
++	       (u64)max_t(s64, drv->states[s].target_residency_ns, 0) >=
++	       NAP_SENTINEL_RES_NS;
++}
++
 +static inline int nap_oracle_state(const struct nap_cpu *d,
 +				   struct cpuidle_driver *drv,
 +				   struct cpuidle_device *dev,
@@ -260,6 +276,8 @@ index 0000000..b03a7f5
 +	for (s = 1; s < state_count; s++) {
 +		if (dev->states_usage[s].disable)
 +			continue;
++		if (nap_is_sentinel_state(drv, s))
++			continue;
 +		if (drv->states[s].exit_latency_ns > latency_req)
 +			continue;
 +		if (d->eff_res_ns[s] <= dur_ns)
@@ -268,19 +286,24 @@ index 0000000..b03a7f5
 +	return best;
 +}
 +
-+static int nap_find_shallower_state(struct cpuidle_driver *drv,
++static int nap_find_shallower_state(const struct nap_cpu *d,
++				    struct cpuidle_driver *drv,
 +				    struct cpuidle_device *dev,
 +				    int from_idx, u64 dur_ns,
-+				    s64 latency_req)
++				    s64 latency_req, u64 now_ns)
 +{
 +	int s;
 +
 +	for (s = from_idx - 1; s >= 0; s--) {
 +		if (dev->states_usage[s].disable)
 +			continue;
++		if (nap_is_sentinel_state(drv, s))
++			continue;
++		if (s > 0 && now_ns < d->rej_until_ns[s])
++			continue;
 +		if (drv->states[s].exit_latency_ns > latency_req)
 +			continue;
-+		if ((u64)max_t(s64, drv->states[s].target_residency_ns, 0) <= dur_ns)
++		if (s == 0 || d->eff_res_ns[s] <= dur_ns)
 +			return s;
 +	}
 +	return 0;
@@ -440,6 +463,8 @@ index 0000000..b03a7f5
 +	int best_s = 0;
 +	bool best_st = false;
 +	bool tick_stopped, can_stop;
++	bool was_rejected = false;
++	int rej_s = 0;
 +	int busy_cpus;
 +
 +	if (unlikely(state_count <= 1)) {
@@ -447,20 +472,34 @@ index 0000000..b03a7f5
 +		return 0;
 +	}
 +
++	latency_req = cpuidle_governor_latency_req(dev->cpu);
++	now_ns = local_clock();
++
 +	/*
 +	 * If d->in_idle is still set on select() entry, the previous
 +	 * cpuidle_enter() returned < 0 (rejected by driver, e.g. mtk_lpm)
-+	 * so cpuidle_reflect() was skipped. Account for it and drop stale state.
++	 * so cpuidle_reflect() was skipped. Back off that state per CPU and
++	 * step straight down so do_idle() sleeps instead of spinning.
 +	 */
 +	if (unlikely(d->in_idle)) {
++		rej_s = clamp_t(int, d->last_idx, 0, state_count - 1);
 +		atomic_dec(&nap_nr_idle);
 +		d->in_idle = false;
 +		d->have_sample = false;
 +		d->sample_ready = false;
 +		d->stats.rejected++;
-+	}
++		was_rejected = true;
 +
-+	latency_req = cpuidle_governor_latency_req(dev->cpu);
++		if (rej_s > 0) {
++			u32 bo = d->rej_backoff_us[rej_s];
++
++			bo = bo ? min_t(u32, bo << 1, NAP_REJ_BACKOFF_MAX_US)
++				: NAP_REJ_BACKOFF_MIN_US;
++			d->rej_backoff_us[rej_s] = bo;
++			d->rej_until_ns[rej_s] = now_ns +
++						 (u64)bo * NSEC_PER_USEC;
++		}
++	}
 +
 +	if (unlikely(READ_ONCE(d->reset_pending))) {
 +		d->w = nap_pretrained_weights;
@@ -469,6 +508,8 @@ index 0000000..b03a7f5
 +		d->cycle_ewma_ns = 0;
 +		d->have_sample = false;
 +		d->sample_ready = false;
++		memset(d->rej_until_ns, 0, sizeof(d->rej_until_ns));
++		memset(d->rej_backoff_us, 0, sizeof(d->rej_backoff_us));
 +		WRITE_ONCE(d->reset_pending, false);
 +	}
 +
@@ -479,9 +520,57 @@ index 0000000..b03a7f5
 +	if (d->have_sample && d->sample_ready)
 +		nap_process_prev_sample(d, drv, dev, state_count, latency_req);
 +
-+	/* Find shallowest enabled state deeper than state 0 within latency_req */
++	timer_ns = (u64)max_t(s64, ktime_to_ns(tick_nohz_get_sleep_length(&delta_tick)), 0);
++	delta_tick_ns = (u64)max_t(s64, ktime_to_ns(delta_tick), 0);
++	tick_stopped = tick_nohz_tick_stopped();
++
++	/* Fast step-down on immediate driver rejection: avoid NN spin loop */
++	if (unlikely(was_rejected)) {
++		int cand = 0;
++		bool st;
++
++		if (rej_s > 0)
++			cand = nap_find_shallower_state(d, drv, dev, rej_s,
++							timer_ns, latency_req,
++							now_ns);
++		st = tick_stopped ||
++		     (cand > 0 && timer_ns >= TICK_NSEC &&
++		      !(drv->states[cand].flags & CPUIDLE_FLAG_POLLING) &&
++		      d->eff_res_ns[cand] >= TICK_NSEC / 2);
++		if (!st && cand > 0 &&
++		    (u64)max_t(s64, drv->states[cand].target_residency_ns, 0) > delta_tick_ns)
++			cand = nap_find_shallower_state(d, drv, dev, cand,
++							delta_tick_ns,
++							latency_req, now_ns);
++		if (cand == 0 && (drv->states[0].flags & CPUIDLE_FLAG_POLLING)) {
++			u64 cap = max_t(u64, timer_ns, 1000ULL);
++
++			dev->poll_limit_ns = clamp_t(u64, timer_ns + 1000ULL,
++						     1000ULL, cap);
++		}
++
++		*stop_tick = st;
++		if (st && !tick_stopped)
++			d->stats.stop_ticks++;
++		d->enter_irqs = kstat_cpu_irqs_sum(dev->cpu);
++		d->last_timer_ns = timer_ns;
++		d->last_idx = cand;
++		d->last_stopped_tick = st;
++		d->have_sample = false;
++		d->sample_ready = false;
++		atomic_inc(&nap_nr_idle);
++		d->in_idle = true;
++		d->stats.selects++;
++		return cand;
++	}
++
++	/* Find shallowest enabled, non-backed-off state deeper than state 0 */
 +	for (s = 1; s < state_count; s++) {
 +		if (dev->states_usage[s].disable)
++			continue;
++		if (nap_is_sentinel_state(drv, s))
++			continue;
++		if (now_ns < d->rej_until_ns[s])
 +			continue;
 +		if (drv->states[s].exit_latency_ns > latency_req)
 +			continue;
@@ -489,12 +578,8 @@ index 0000000..b03a7f5
 +		break;
 +	}
 +
-+	timer_ns = (u64)max_t(s64, ktime_to_ns(tick_nohz_get_sleep_length(&delta_tick)), 0);
-+	delta_tick_ns = (u64)max_t(s64, ktime_to_ns(delta_tick), 0);
-+	now_ns = local_clock();
 +	busy_ns = (d->last_exit_ns && now_ns > d->last_exit_ns) ?
 +		  (now_ns - d->last_exit_ns) : 50000ULL;
-+	tick_stopped = tick_nohz_tick_stopped();
 +
 +	d->enter_irqs = kstat_cpu_irqs_sum(dev->cpu);
 +	d->last_timer_ns = timer_ns;
@@ -563,8 +648,8 @@ index 0000000..b03a7f5
 +
 +		df[0] = (log_timer - log_tick) >> 2;
 +		df[1] = (((busy_cpus << 12) - (2 << 12)) * 2) / 5;
-+		df[2] = ((d->last_irq ? NAP_Q12_ONE : 0) - 2048) << 1;
-+		df[3] = ((d->last_early ? NAP_Q12_ONE : 0) - 1638) << 1;
++		df[2] = ((d->last_irq ? NAP_Q12_ONE : 0) - 2048) * 2;
++		df[3] = ((d->last_early ? NAP_Q12_ONE : 0) - 1638) * 2;
 +
 +		for (t = 0; t < NAP_N_DENSE; t++) {
 +			df[t] = clamp_t(s32, df[t], -16384, 16384);
@@ -575,7 +660,7 @@ index 0000000..b03a7f5
 +
 +	/* 3. Forward pass: hidden layer (ReLU, Q4.12) */
 +	for (j = 0; j < NAP_N_HID; j++) {
-+		s64 acc = (s64)d->w.b1[j] << 12;
++		s64 acc = (s64)d->w.b1[j] * NAP_Q12_ONE;
 +
 +		for (k = 0; k < NAP_N_ACTIVE; k++)
 +			acc += (s64)d->active_coef[k] *
@@ -589,7 +674,7 @@ index 0000000..b03a7f5
 +		s32 prev_s = NAP_Q16_ONE;
 +
 +		for (o = 0; o < NAP_N_OUT; o++) {
-+			s64 acc = (s64)d->w.b2[o] << 12;
++			s64 acc = (s64)d->w.b2[o] * NAP_Q12_ONE;
 +			s32 p;
 +
 +			for (j = 0; j < NAP_N_HID; j++) {
@@ -644,6 +729,8 @@ index 0000000..b03a7f5
 +			bool st;
 +
 +			if (dev->states_usage[s].disable ||
++			    nap_is_sentinel_state(drv, s) ||
++			    (s > 0 && now_ns < d->rej_until_ns[s]) ||
 +			    drv->states[s].exit_latency_ns > latency_req) {
 +				pref_prob += prob_by_opt[s];
 +				pref_wlat += wlat_by_opt[s];
@@ -682,11 +769,12 @@ index 0000000..b03a7f5
 +	/* Safety net: if keeping tick, ensure chosen state fits within delta_tick */
 +	if (!best_st && best_s > 0 &&
 +	    (u64)max_t(s64, drv->states[best_s].target_residency_ns, 0) > delta_tick_ns)
-+		best_s = nap_find_shallower_state(drv, dev, best_s,
-+						  delta_tick_ns, latency_req);
++		best_s = nap_find_shallower_state(d, drv, dev, best_s,
++						  delta_tick_ns, latency_req,
++						  now_ns);
 +
 +	*stop_tick = best_st;
-+	if (best_st)
++	if (best_st && !tick_stopped)
 +		d->stats.stop_ticks++;
 +	d->last_idx = best_s;
 +	d->last_stopped_tick = best_st;
@@ -712,6 +800,12 @@ index 0000000..b03a7f5
 +		d->in_idle = false;
 +	}
 +	d->stats.state_entries[entered]++;
++
++	/* State succeeded: clear rejection backoff for entered and shallower states */
++	for (i = 1; i <= entered; i++) {
++		d->rej_backoff_us[i] = 0;
++		d->rej_until_ns[i] = 0;
++	}
 +
 +	tick_trunc = !d->last_stopped_tick && tick_nohz_idle_got_tick() &&
 +		     d->last_timer_ns > TICK_NSEC;
@@ -758,6 +852,8 @@ index 0000000..b03a7f5
 +	d->last_busy_ns = 50000ULL;
 +	d->have_sample = false;
 +	d->sample_ready = false;
++	memset(d->rej_until_ns, 0, sizeof(d->rej_until_ns));
++	memset(d->rej_backoff_us, 0, sizeof(d->rej_backoff_us));
 +	nap_refresh_state_model(d, drv);
 +
 +	return 0;
@@ -795,7 +891,7 @@ index 0000000..b03a7f5
 +
 +	prev = -1;
 +	for (i = -800; i <= 800; i += 8) {
-+		v = nap_sigmoid_q16((s32)(((s64)i << 16) / 100));
++		v = nap_sigmoid_q16((s32)(((s64)i * NAP_Q16_ONE) / 100));
 +		if (v < prev) {
 +			fails++;
 +			break;
@@ -860,10 +956,14 @@ index 0000000..b03a7f5
 +	len += sysfs_emit_at(buf, len, "short_circuits: %llu\n", shorts);
 +	len += sysfs_emit_at(buf, len, "rejected_count: %llu\n", rejected);
 +	len += sysfs_emit_at(buf, len, "overshoot_count: %llu\n", overshoots);
-+	len += sysfs_emit_at(buf, len, "overshoot_rate_permil: %llu\n",
-+			     selects ? div64_u64(overshoots * 1000ULL, selects) : 0);
-+	len += sysfs_emit_at(buf, len, "avg_avoid_lat_ns: %llu\n",
-+			     selects ? div64_u64(avoids, selects) : 0);
++	{
++		u64 completed = (selects > rejected) ? (selects - rejected) : 0;
++
++		len += sysfs_emit_at(buf, len, "overshoot_rate_permil: %llu\n",
++				     completed ? div64_u64(overshoots * 1000ULL, completed) : 0);
++		len += sysfs_emit_at(buf, len, "avg_avoid_lat_ns: %llu\n",
++				     completed ? div64_u64(avoids, completed) : 0);
++	}
 +	len += sysfs_emit_at(buf, len, "learn_count: %llu\n", learns);
 +	len += sysfs_emit_at(buf, len, "stop_tick_count: %llu\n", stop_ticks);
 +	len += sysfs_emit_at(buf, len, "avg_lambda: %llu\n",
@@ -1130,7 +1230,7 @@ new file mode 100644
 index 0000000..15b55c5
 --- /dev/null
 +++ b/drivers/cpuidle/governors/nap/nap.h
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,98 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * nap.h - Fixed-point Neural Adaptive Predictor (NAP) cpuidle governor
@@ -1214,6 +1314,10 @@ index 0000000..15b55c5
 +	u64 eff_res_ns[CPUIDLE_STATE_MAX];
 +	u64 entry_energy_us[CPUIDLE_STATE_MAX];
 +	int power_gen;
++
++	/* Per-state driver-rejection backoff (handles drivers like mtk_lpm) */
++	u64 rej_until_ns[CPUIDLE_STATE_MAX];
++	u32 rej_backoff_us[CPUIDLE_STATE_MAX];
 +
 +	/* Per-CPU closed-loop latency budget controller */
 +	u64 avoid_ewma_ns;
