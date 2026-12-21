@@ -7,7 +7,7 @@ matching workflow inputs. They are only applied to
 
 | Patch | Source | SHA256 |
 | --- | --- | --- |
-| `bore-7.0.1r2-gki-6.12.patch` | BORE 7.0.1r2 (testing) by Masahito S ([firelzrd/bore-scheduler](https://github.com/firelzrd/bore-scheduler), commit `8e1b3d4081e4667513bed5888534295f79d89add`), rebased onto the GKI 6.12.38 KMI-preserving patch | `71b50df778809c00dcfb519f8180c55232ad189ebf1c5add52348a2701305f31` |
+| `bore-7.0.4-gki-6.12.patch` | BORE 7.0.4 (stable) by Masahito S ([firelzrd/bore-scheduler](https://github.com/firelzrd/bore-scheduler), commit `19cfa07068e359e7c0b00fd12b1738f1416a0e5d`), rebased onto the GKI 6.12.38 KMI-preserving patch | `612a70bee94dc99081b1c831e32464d475a45c0d665730a60110a252249ca8eb` |
 | `adios-4.0.0-rc1-6.12.patch` | ADIOS 4.0.0-rc1 (testing) by Masahito S ([firelzrd/adios](https://github.com/firelzrd/adios), commit `8e7feddde8a3bc5206f6592eaa16908be59bed68`) | `c72116060d45c17fcf187c312f6f65611821a72726835a7afe4daf30f0d6e134` |
 | `adios-disable-wbt-6.12.patch` | Local companion patch for `block/adios.c`: sets `ELEVATOR_FLAG_DISABLE_WBT` and toggles `wbt_disable_default()`/`wbt_enable_default()` on attach/detach (matching BFQ) so GKI `blk-wbt` does not double-throttle writes under ADIOS | `d8f379df8ac70ffbdc3509067def1963e7db70b5fb6e5afb27674d37ba1f3b85` |
 | `io-sched-defaults-6.12.patch` | Adapted from CachyOS commit `9797ab73854b6019085cd43706cf985ad7cd8b36` (`CACHY: Use BFQ for SQ devices and mq-deadline for MQ devices`) | `a557cbf4172014f396f7a660aa2547a052700ddf2c1417a93e9c2a945b340f2b` |

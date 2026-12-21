@@ -142,9 +142,9 @@ for cfg in \
   kconfig_set "CONFIG_$cfg" y
 done
 
-# BORE 7.0.1r2 (must run bore_kabi relocation to preserve GKI KMI!)
-apply_patch_once "$BERNKASTEL/patches/bore-7.0.1r2-gki-6.12.patch" \
-  init/Kconfig '^config SCHED_BORE$' "BORE 7.0.1r2"
+# BORE 7.0.4 (must run bore_kabi relocation to preserve GKI KMI!)
+apply_patch_once "$BERNKASTEL/patches/bore-7.0.4-gki-6.12.patch" \
+  init/Kconfig '^config SCHED_BORE$' "BORE 7.0.4"
 python3 "$BERNKASTEL/scripts/bore_kabi/bore12_state.py" include/linux/sched.h
 FILES=$(grep -rl -- '->bore\.\|= &.*->bore;' include/linux/sched/bore.h kernel include 2>/dev/null || true)
 python3 "$BERNKASTEL/scripts/bore_kabi/bore12_flat.py" \

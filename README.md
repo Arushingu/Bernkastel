@@ -26,7 +26,7 @@ Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI 
 ## Feature Stack
 
 ### Scheduling, CPUFreq & Idle
-- **BORE `7.0.1r2` (testing):** burst-oriented EEVDF/fair scheduler tuning, with per-task state relocated to KABI slot 8 (`scripts/bore_kabi/`) so `task_struct` and `module_layout` CRCs stay KMI-compatible with stock vendor modules.
+- **BORE `7.0.4`:** burst-oriented EEVDF/fair scheduler tuning, with per-task state relocated to KABI slot 8 (`scripts/bore_kabi/`) so `task_struct` and `module_layout` CRCs stay KMI-compatible with stock vendor modules.
 - **Reflex `v0.4.0` CPUFreq governor (built-in):** `schedutil` plus a measured fast path for rising load. Measures real demand from `kcpustat` idle time and scales to the Energy Model optimal speed within one tick (`1 ms` at `HZ=1000`) after idle instead of waiting for PELT ramp-up. Built alongside `schedutil` and vendor governors (such as MediaTek `sugov_ext`) so it can be switched live without interfering with vendor boot init.
 - **NAP `v0.6.7-fp` CPU idle governor (default, `rating = 25`):** clean-room pure-integer fixed-point (Q4.12 / Q16, UBSAN-clean) ARM64 implementation of the survival-distribution Neural Adaptive Predictor architecture. Uses 11 features (7 time features with 16-knot piecewise-linear octave embeddings + 4 dense system features), a compact ~4.3 KB/CPU MLP (`16` ReLU hidden units, `16` survival bins) initialized with pretrained mobile prior weights, `O(bins + states)` exact `E + lambda * L` cost minimization, a per-CPU `budget_ppm` latency controller, and masked cross-entropy online SGD deferred to `select()`. Calibrated for MediaTek `mtk_lpm`: handles driver-rejected idles (`< 0`) via fast step-down and per-state exponential backoff (`2 ms..512 ms`, cleared immediately once a deeper state succeeds so deep sleep recovers right away on screen-off), evaluates `avoid_ns`, overshoots, and `state_entries` against the actual entered state in `reflect()`, separates tied DT deep-idle residencies (`max(res_ns, 3 * exit_latency_ns)`), and skips suspend-only `s2idle` sentinel states (`>= 1 h`). Runs safely inside ARM64 `do_idle()` with IRQs disabled (zero FPU/NEON), while keeping `teo` (`rating = 21`) and `menu` (`rating = 20`) built in for live switching.
 - **Low-latency & idle-efficiency defaults:** `HZ=1000`, `CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y` (unbound power-efficient workqueues to keep big cores asleep alongside NAP), `sysctl_sched_migration_cost=300us`, `CONFIG_PID_IN_CONTEXTIDR=n`, and `CONFIG_WQ_WATCHDOG=n`.
@@ -68,7 +68,7 @@ For faster incremental iteration on an `x86_64` Linux PC or VPS (~2-3 minute reb
 | **Root & hiding** | `enable_susfs` | `true` | SUSFS root hiding (`gki-android16-6.12-dev`) |
 | | `use_bbg` | `true` | Baseband Guard integration |
 | | `use_nomount` | `true` | NoMount metamodule integration |
-| **Sched / CPUFreq / Idle** | `use_bore` | `true` | BORE `7.0.1r2` CPU scheduler (KABI-safe) |
+| **Sched / CPUFreq / Idle** | `use_bore` | `true` | BORE `7.0.4` CPU scheduler (KABI-safe) |
 | | `use_reflex` | `true` | Reflex `v0.4.0` built-in CPUFreq governor |
 | | `cpuidle_governor` | `nap` | Default CPU idle governor: `nap` (`v0.6.7-fp` ARM64 fixed-point NN, `rating=25`), `teo` (`rating=21`), or `stock` (`menu`) |
 | **I/O & Memory** | `use_adios` | `true` | ADIOS `4.0.0-rc1` I/O scheduler + auto `blk-wbt` disable |

@@ -84,10 +84,10 @@ def rewrite_bore_c(src: str, path: str) -> str:
     new = ("\tu64 slept = 0, credit = 0;\n"
            "\n"
            "\tif (unlikely(!p->bore)) return 0;\n")
-    if old in src:
-        src = src.replace(old, new, 1)
-    elif "if (unlikely(!p->bore)) return 0;" in src:
+    if "if (unlikely(!p->bore)) return 0;" in src:
         pass
+    elif old in src:
+        src = src.replace(old, new, 1)
     else:
         print(f"bore12-flat: {path}: bore_credit_ns anchor missing",
               file=sys.stderr)
@@ -108,9 +108,11 @@ def rewrite_bore_c(src: str, path: str) -> str:
            "\tif (!init_task.bore)\n"
            "\t\tprintk(KERN_ERR \"BORE: init_task bore_ctx alloc failed\\n\");\n"
            "\treset_task_bore(&init_task);\n")
-    if old in src:
+    if "init_task.bore = kzalloc" in src:
+        pass
+    elif old in src:
         src = src.replace(old, new, 1)
-    elif "init_task.bore = kzalloc" not in src:
+    else:
         print(f"bore12-flat: {path}: sched_init_bore anchor missing",
               file=sys.stderr)
         sys.exit(1)
@@ -119,10 +121,10 @@ def rewrite_bore_c(src: str, path: str) -> str:
            "!task_is_bore_eligible(p)) return;\n")
     new = (old +
            "\tif (unlikely(!p->bore || !parent->bore)) return;\n")
-    if old in src:
-        src = src.replace(old, new, 1)
-    elif "if (unlikely(!p->bore || !parent->bore)) return;" in src:
+    if "if (unlikely(!p->bore || !parent->bore)) return;" in src:
         pass
+    elif old in src:
+        src = src.replace(old, new, 1)
     else:
         print(f"bore12-flat: {path}: task_fork_bore anchor missing",
               file=sys.stderr)
@@ -141,10 +143,10 @@ def rewrite_fork_c(src: str, path: str) -> str:
            "#ifdef CONFIG_SCHED_BORE\n"
            "\tp->bore = NULL;\n"
            "#endif /* CONFIG_SCHED_BORE */\n")
-    if old in src:
-        src = src.replace(old, new, 1)
-    elif "p->bore = NULL;" in src:
+    if "#ifdef CONFIG_SCHED_BORE\n\tp->bore = NULL;\n#endif /* CONFIG_SCHED_BORE */\n" in src:
         pass
+    elif old in src:
+        src = src.replace(old, new, 1)
     else:
         print(f"bore12-flat: {path}: dup_task_struct anchor missing",
               file=sys.stderr)

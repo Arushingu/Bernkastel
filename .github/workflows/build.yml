@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       use_bore:
-        description: "BORE 7.0.1r2 (testing) CPU scheduler (GKI KMI-preserving)"
+        description: "BORE 7.0.4 CPU scheduler (GKI KMI-preserving)"
         required: false
         type: boolean
         default: true
@@ -1097,8 +1097,8 @@ jobs:
           source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
           bore_fail() { echo "::error::$1"; exit 1; }
 
-          apply_patch_once "$GITHUB_WORKSPACE/patches/bore-7.0.1r2-gki-6.12.patch" \
-            init/Kconfig '^config SCHED_BORE$' "BORE 7.0.1r2"
+          apply_patch_once "$GITHUB_WORKSPACE/patches/bore-7.0.4-gki-6.12.patch" \
+            init/Kconfig '^config SCHED_BORE$' "BORE 7.0.4"
 
           echo "Relocating bore_ctx out of task_struct..."
           python3 "$GITHUB_WORKSPACE/scripts/bore_kabi/bore12_state.py" include/linux/sched.h \
@@ -1124,7 +1124,7 @@ jobs:
           grep -q 'kfree(tsk->bore);' kernel/fork.c || bore_fail "BORE free hook missing"
           kconfig_set CONFIG_SCHED_BORE y
           grep -q '^CONFIG_SCHED_BORE=y$' "$DEFCONFIG" || bore_fail "BORE config missing"
-          echo "BORE 7.0.1r2 applied (KMI-preserving)"
+          echo "BORE 7.0.4 applied (KMI-preserving)"
 
       - name: Apply ADIOS and I/O defaults
         if: inputs.use_adios
@@ -2181,7 +2181,7 @@ jobs:
             echo "| Area | Configuration |"
             echo "| :--- | :--- |"
             echo "| CPU & ISA | ${CPU_OPT_DESC} |"
-            echo "| Scheduling & CPUFreq | BORE \`7.0.1r2\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` |"
+            echo "| Scheduling & CPUFreq | BORE \`7.0.4\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` |"
             echo "| CPU Idle | ${CPUIDLE_DESC} |"
             echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4, NEON AES-BS/NHPoly1305): \`${{ inputs.use_perf_tuning }}\` |"
             echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks (PMULL CRC32, VM/VFS/sched, evdev RCU, dm-crypt): \`${{ inputs.use_low_latency_tweaks }}\` |"
@@ -2374,7 +2374,7 @@ jobs:
             echo "| Category | Settings |"
             echo "| :--- | :--- |"
             echo "| CPU & ISA | MT6789 opt + inline LSE: \`${{ inputs.use_mt6789_cpu_opt }}\` |"
-            echo "| Sched / CPUFreq / Idle | BORE \`7.0.1r2\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` / CPUIdle: ${CPUIDLE_SUM} |"
+            echo "| Sched / CPUFreq / Idle | BORE \`7.0.4\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` / CPUIdle: ${CPUIDLE_SUM} |"
             echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4): \`${{ inputs.use_perf_tuning }}\` |"
             echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks: \`${{ inputs.use_low_latency_tweaks }}\` |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
