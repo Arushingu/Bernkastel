@@ -27,7 +27,7 @@ read_uapi() {
 }
 
 MAIN_URLS=(
-  "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/uapi/supercall.h"
+  "https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/raw/branch/main/uapi/supercall.h"
   "https://codeberg.org/ShirkNeko/SukiSU/raw/branch/main/uapi/supercall.h"
 )
 MAIN_FILE=$(mktemp)

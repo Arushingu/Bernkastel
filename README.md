@@ -186,7 +186,7 @@ Several stock options intentionally remain unchanged to avoid breaking MODVERSIO
 
 ## Credits
 
-- [SukiSU-Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)
+- [SukiSU-Nova](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU)
 - [SUSFS](https://gitlab.com/simonpunk/susfs4ksu)
 - [BORE Scheduler](https://github.com/firelzrd/bore-scheduler), [Reflex CPUFreq](https://github.com/firelzrd/reflex), [NAP CPUIdle](https://github.com/firelzrd/nap) & [ADIOS](https://github.com/firelzrd/adios)
 - [WildKernels / AnyKernel3](https://github.com/WildKernels/AnyKernel3) & [LingLuo17/AnyKernel3](https://github.com/LingLuo17/AnyKernel3)

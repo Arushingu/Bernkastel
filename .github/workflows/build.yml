@@ -166,7 +166,7 @@ jobs:
           set -euo pipefail
           CLONED=false
           for REPO_URL in \
-            "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git" \
+            "https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git" \
             "https://codeberg.org/ShirkNeko/SukiSU.git"; do
             for ATTEMPT in 1 2 3; do
               rm -rf KernelSU
@@ -247,7 +247,7 @@ jobs:
           MANAGER_VER="${{ steps.manager.outputs.managerVer }}"
           MANAGER_COMMIT="${{ steps.manager.outputs.ksuCommit }}"
           MANAGER_REPO="${{ steps.manager.outputs.repoUrl }}"
-          [ -n "$MANAGER_REPO" ] || MANAGER_REPO="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU"
+          [ -n "$MANAGER_REPO" ] || MANAGER_REPO="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU"
 
           if [ "$MANAGER_OUTCOME" = "success" ] && [ -n "$MANAGER_VER" ]; then
             MANAGER_STATUS="\`ok\`"
@@ -603,7 +603,7 @@ jobs:
           echo "Adding SukiSU-Nova ($BRANCH)..."
           KSU_SETUP_OK=false
           for KSU_SETUP_URL in \
-            "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" \
+            "https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh" \
             "https://codeberg.org/ShirkNeko/SukiSU/raw/branch/main/kernel/setup.sh"; do
             for ATTEMPT in 1 2 3; do
               if SETUP_SCRIPT=$(curl -fsSL --http1.1 --retry 2 --retry-all-errors --connect-timeout 20 --max-time 30 "$KSU_SETUP_URL"); then
@@ -667,7 +667,7 @@ jobs:
 
           bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU
           KSU_REPO_URL=$(git -C KernelSU remote get-url origin 2>/dev/null | sed 's|/*$||; s|\.git$||' || true)
-          [ -n "$KSU_REPO_URL" ] || KSU_REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU"
+          [ -n "$KSU_REPO_URL" ] || KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU"
           KSU_BRANCH_COMMIT_FULL=$(git -C KernelSU rev-parse HEAD)
           KSU_BRANCH_COMMIT=$(git -C KernelSU rev-parse --short=12 HEAD)
           KSU_LATEST_COMMIT_DATE=$(git -C KernelSU log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
@@ -2087,7 +2087,7 @@ jobs:
           else
             KERNEL_COMMIT_LINK="\`unknown\`"
           fi
-          KSU_URL="${KSU_REPO_URL:-https://git.zako.shirkneko.top:20004/shirkneko/SukiSU}"
+          KSU_URL="${KSU_REPO_URL:-https://git.nya.shirkneko.top:20003/shirkneko/SukiSU}"
           if [ -n "${KSU_BRANCH_COMMIT_FULL:-}" ] && [ -n "${KSU_BRANCH_COMMIT:-}" ]; then
             KSU_COMMIT_LINK="[\`${KSU_BRANCH_COMMIT}\`](${KSU_URL}/commit/${KSU_BRANCH_COMMIT_FULL})"
           else
@@ -2290,7 +2290,7 @@ jobs:
             KERNEL_LINK="\`not synced\`"
           fi
 
-          KSU_URL="${KSU_REPO_URL:-https://git.zako.shirkneko.top:20004/shirkneko/SukiSU}"
+          KSU_URL="${KSU_REPO_URL:-https://git.nya.shirkneko.top:20003/shirkneko/SukiSU}"
           if [ -n "${KSU_BRANCH_COMMIT_FULL:-}" ] && [ -n "${KSU_BRANCH_COMMIT:-}" ]; then
             KSU_INFO="\`${BRANCH:-builtin}\` ([\`${KSU_BRANCH_COMMIT}\`](${KSU_URL}/commit/${KSU_BRANCH_COMMIT_FULL}), ${KSU_LATEST_COMMIT_DATE:-unknown})"
           else

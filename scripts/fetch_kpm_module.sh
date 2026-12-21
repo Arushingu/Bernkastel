@@ -5,7 +5,7 @@ set -euo pipefail
 OUT_DIR="${1:-kpm-artifacts}"
 ASSET_NAME="kpm-android16-6.12.ko"
 MANIFEST_URLS=(
-  "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU_KernelPatch_patch/releases/tags/kpm-ci"
+  "https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU_KernelPatch_patch/releases/tags/kpm-ci"
   "https://codeberg.org/api/v1/repos/ShirkNeko/SukiSU_KernelPatch_patch/releases/tags/kpm-ci"
 )
 

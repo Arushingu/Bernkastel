@@ -107,7 +107,7 @@ sed -i '/\$(Q)\$(MAKE) -C \$(SUBCMD_SRC) OUTPUT=\$(abspath \$(dir \$@))\/ \$(abs
 ```bash
 cd "$KERNEL_ROOT"
 # Use "builtin" with SUSFS, or "main" without SUSFS
-curl -fsSL https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh \
+curl -fsSL https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh \
   | bash -s -- builtin
 
 bash "$BERNKASTEL/scripts/ksu_post_setup.sh" KernelSU
