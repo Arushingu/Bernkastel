@@ -3,11 +3,13 @@ Subject: [PATCH] mm, input, dm-crypt: apply KMI-safe CachyOS low-latency tweaks
 
 Extracted from CachyOS 6.12 0003-cachy.patch (commit
 026ccdcaf2af0f047da915693438a7a95ccda4ee) with only hunks that do not
-touch any GKI KMI-exported struct or symbol:
+touch any GKI KMI-exported struct or symbol, plus a local
+watermark_scale_factor default adjustment:
 
 - mm/swap.c: set page_cluster = 0 to avoid swap readahead on ZRAM
 - mm/compaction.c: disable proactive compaction background stalls
-- mm/page_alloc.c: disable watermark_boost_factor reclaim bursts
+- mm/page_alloc.c: disable watermark_boost_factor reclaim bursts and
+  widen watermark_scale_factor (10 -> 50) for earlier background reclaim
 - drivers/input/evdev.c: reclaim detached clients asynchronously via
   call_rcu() instead of blocking in synchronize_rcu()
 - drivers/md/dm-crypt.c: bypass read/write workqueues on dm-crypt
@@ -99,15 +101,17 @@ touch any GKI KMI-exported struct or symbol:
  
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
-@@ -322,7 +322,7 @@
+@@ -322,8 +322,8 @@
  
  int min_free_kbytes = 1024;
  int user_min_free_kbytes = -1;
 -static int watermark_boost_factor __read_mostly = 15000;
+-static int watermark_scale_factor = 10;
 +static int watermark_boost_factor __read_mostly;
- static int watermark_scale_factor = 10;
++static int watermark_scale_factor = 50;
  
  /* movable_zone is the "real" zone pages in ZONE_MOVABLE are taken from */
+ int movable_zone;
 --- a/mm/swap.c
 +++ b/mm/swap.c
 @@ -1130,15 +1130,6 @@

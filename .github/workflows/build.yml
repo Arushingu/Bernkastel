@@ -58,7 +58,7 @@ on:
         type: boolean
         default: true
       use_low_latency_tweaks:
-        description: "KMI-safe low-latency tweaks (no CONTEXTIDR/wq_watchdog, CRC32 PMULL, VFS=50, MGLRU/THP, evdev RCU, dm-crypt)"
+        description: "KMI-safe low-latency tweaks (no CONTEXTIDR/wq_watchdog, CRC32 PMULL, VM/VFS defaults, MGLRU/THP, evdev RCU, dm-crypt)"
         required: false
         type: boolean
         default: true
@@ -1218,11 +1218,13 @@ jobs:
           kconfig_unset CONFIG_WQ_WATCHDOG
 
           grep -q 'page_cluster = 0;' mm/swap.c || ll_fail "page_cluster=0 missing"
+          grep -q 'watermark_scale_factor = 50;' mm/page_alloc.c || ll_fail "watermark_scale_factor=50 missing"
           grep -q 'evdev_reclaim_client' drivers/input/evdev.c || ll_fail "evdev RCU reclaim missing"
           grep -q 'DM_CRYPT_NO_READ_WORKQUEUE' drivers/md/dm-crypt.c || ll_fail "dm-crypt workqueue bypass missing"
           grep -q 'TRANSPARENT_HUGEPAGE_DEFRAG_KSWAPD_OR_MADV_FLAG' mm/huge_memory.c || ll_fail "THP defer+madvise defrag missing"
           grep -q 'lru_gen_min_ttl __read_mostly = HZ;' mm/vmscan.c || ll_fail "MGLRU min_ttl_ms=1000 default missing"
           grep -q 'dirty_background_ratio = 5;' mm/page-writeback.c || ll_fail "dirty_background_ratio=5 missing"
+          grep -q 'vm_dirty_ratio = 10;' mm/page-writeback.c || ll_fail "dirty_ratio=10 missing"
           grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' fs/dcache.c || ll_fail "vfs_cache_pressure=50 missing"
           grep -Eq 'sysctl_sched_migration_cost[[:space:]]*=[[:space:]]*300000UL;' kernel/sched/fair.c || ll_fail "sched_migration_cost=300us missing"
           [ -f arch/arm64/lib/crc32-glue.c ] || ll_fail "ARM64 CRC32 PMULL glue missing"
@@ -1886,6 +1888,10 @@ jobs:
               echo "::error::low-latency page_cluster=0 patch is missing"
               FAIL=1
             }
+            grep -q 'watermark_scale_factor = 50;' "$KERNEL_ROOT/common/mm/page_alloc.c" || {
+              echo "::error::watermark_scale_factor=50 patch is missing"
+              FAIL=1
+            }
             grep -q 'evdev_reclaim_client' "$KERNEL_ROOT/common/drivers/input/evdev.c" || {
               echo "::error::low-latency evdev RCU patch is missing"
               FAIL=1
@@ -1904,6 +1910,10 @@ jobs:
             }
             grep -q 'dirty_background_ratio = 5;' "$KERNEL_ROOT/common/mm/page-writeback.c" || {
               echo "::error::dirty writeback patch is missing"
+              FAIL=1
+            }
+            grep -q 'vm_dirty_ratio = 10;' "$KERNEL_ROOT/common/mm/page-writeback.c" || {
+              echo "::error::dirty_ratio=10 patch is missing"
               FAIL=1
             }
             grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' "$KERNEL_ROOT/common/fs/dcache.c" || {

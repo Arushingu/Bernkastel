@@ -14,7 +14,7 @@ experimental and disabled by default). They are only applied to
 | `io-sched-defaults-6.12.patch` | Adapted from CachyOS commit `9797ab73854b6019085cd43706cf985ad7cd8b36` (`CACHY: Use BFQ for SQ devices and mq-deadline for MQ devices`) | `a557cbf4172014f396f7a660aa2547a052700ddf2c1417a93e9c2a945b340f2b` |
 | `lifo-accept-6.12.patch` | Arjan van de Ven's `do accept() in LIFO order for cache efficiency` patch from [clearlinux-pkgs/linux-current](https://github.com/clearlinux-pkgs/linux-current) | `214e27301bd9e9ab24ae4da5bebe405fa25ca5f77c764e0d1dce92571c53cd5e` |
 | `thp-shmem-advise-6.12.patch` | Local one-line default change plus tmpfs inheritance, based on the 6.12 `mm/shmem.c` policy | `ad5d876edd34d598e9159e340e0fb40cd2091881b7e6fe3da7a5e1b25deedbb8` |
-| `low-latency-tweaks-6.12.patch` | KMI-safe low-latency hunks from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) `6.12/0003-cachy.patch` (commit `026ccdcaf2af0f047da915693438a7a95ccda4ee`): ZRAM `page_cluster=0`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, async RCU `evdev` client reclaim, and `dm-crypt` workqueue bypass | `2f0cdd8cb560a405eb652787b4fb8cc16d3367e6aac48e607e4cddef034b5a23` |
+| `low-latency-tweaks-6.12.patch` | KMI-safe low-latency hunks from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) `6.12/0003-cachy.patch` (commit `026ccdcaf2af0f047da915693438a7a95ccda4ee`): ZRAM `page_cluster=0`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, `watermark_scale_factor=50` (local default adjustment), async RCU `evdev` client reclaim, and `dm-crypt` workqueue bypass | `f4280d9438c255286213532c929368b38386adc4be000c9c30dc604e1987fd2f` |
 | `zstd-1.5.6-6.12.patch` | Kernel `lib/zstd` 1.5.6 update from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) `6.12/0007-zstd.patch` (commit `026ccdcaf2af0f047da915693438a7a95ccda4ee`) | `d1659eb3e4370a9eef0f79ced5761163d625f4946d47f4294a3be67823416793` |
 | `cpu-mitigations-off-6.12.patch` | Local patch defaulting `cpu_mitigations` to `CPU_MITIGATIONS_OFF` and checking `cpu_mitigations_off()` before the KASLR KPTI fallback (`mitigations=off` + `kpti=off` default; **reduces CPU side-channel security**) | `52476112cdb3f5cd58f29b64b0039eae8bc5725bbc1f1f0d95c7572e64fe3aab` |
 | `mem-hardening-bypass-6.12.patch` | Local KMI-safe bypass defaulting `hardened_usercopy` (`enable_checks=false`) and `KASAN_HW_TAGS` (`KASAN_ARG_OFF`) to off and bypassing `SLAB_FREELIST_HARDENED` and `SLAB_FREELIST_RANDOM` in `mm/slub.c` without changing `struct kmem_cache` or exported symbols (**reduces kernel memory security**) | `8186bdd17e5e2728fc487050036dc59f806283ff449cd0c7348e84c2a36ab667` |
@@ -26,7 +26,7 @@ experimental and disabled by default). They are only applied to
 | `usb-hid-min-poll-6.12.patch` | USB core minimum HID polling interval patch from [RitzDaCat/experimental-patches](https://github.com/RitzDaCat/experimental-patches) (commit `0e74373ee9c12d4931d8f8807093ad3afe61241b`, `0001-usb-core-service-HID-interrupt-endpoints-at-the-shor.patch`), rebased cleanly onto ACK 6.12.38 | `a0c78e601dd4538d23255a4f1d1410b2e7c596b18c2cc3d09e5c40d03ac4de6d` |
 | `bbrv3-gki-6.12.patch` | KMI-preserving Google BBRv3 (`bbr3`) port adapted from [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS) (`feat/bbrv3`, commit `dd16d6fdbb1f`) with `GFP_ATOMIC` init, OOM NULL guards, `resolve_btfids` kfunc deduplication, and `CONFIG_DEFAULT_BBR3` Kconfig support | `465fa05efaa7eb08b8cba80052e52edd2a9791b48538f7fde4dfa1b132e6f1f4` |
 | `tcp-low-latency-6.12.patch` | Local `net/ipv4/tcp_ipv4.c` and `net/core/hotdata.c` defaults: `tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, and `netdev_max_backlog=4096` | `acaae2261b5b66262aac904e77afb9f86db465a837dd709c91dbb7faf6fec642` |
-| `vm-sched-low-latency-6.12.patch` | Local KMI-safe VM, VFS, and scheduler defaults: THP `defrag=defer+madvise`, MGLRU `lru_gen_min_ttl=HZ` (1000 ms), `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, and `sysctl_sched_migration_cost=300us` | `60122c8bb162bd2d17256d47d13a19b20afc881c02716b49fd2521e60eb59b83` |
+| `vm-sched-low-latency-6.12.patch` | Local KMI-safe VM, VFS, and scheduler defaults: THP `defrag=defer+madvise`, MGLRU `lru_gen_min_ttl=HZ` (1000 ms), `dirty_background_ratio=5`, `dirty_ratio=10`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, and `sysctl_sched_migration_cost=300us` | `e5b5aa7d949f5609a581d95e614572ced59eb338b42f751b6f9f48a21ab8ca06` |
 | `le9uo-gki-6.12.patch` | `le9uo` (le9 Unofficial) `1.14a` by Masahito S (commit `fcf6d9347f74b497a564b9388b0166328b49ddee`, `linux6.12.3-le9uo-1.14a`), adapted to ACK 6.12.38 with the `1.15` MGLRU `get_type_to_scan(lruvec, sc, swappiness)` integration (`84bdf40af002d9be93f0451f213021a830d6b48e`); runtime opt-in working set protection (`vm.workingset_protection=0` default; ratio defaults `vm.anon_min_ratio=1`, `vm.clean_low_ratio=15`, `vm.clean_min_ratio=4`) | `b08d37c14853972534bf0ce7f66bf6746ec4a81d83ea5fa2b1c4556614318afc` |
 | `kcompressd-gki-6.12.patch` | KMI-safe refactor of `kcompressd-unofficial` `0.5` by Masahito S (commit `e4d131aaa669b78184ef919136b27a618896299b`, `linux6.12.44-kcompressd-unofficial-0.5`, forked from MediaTek Kcompressd by Qun-Wei Lin), moving per-node state out of `struct pglist_data` into private `mm/page_io.c` state with fixed worker lifecycle and `vm.kcompressd` sysctl (`24` default, `0` disables, max `256`) | `f5b3e0228c200dfca5a9d4f3244610dc9758b2f980900309293e8c0fab48a32e` |
 | `arm64-crc32-pmull-6.12.patch` | Backport of Linux 6.13's 4-way interleaved ARM64 PMULL CRC-32/CRC-32C implementation by Ard Biesheuvel (`arch/arm64/lib/crc32.S`, `crc32-glue.c`, `Makefile`) with 6.12 early-boot FPSIMD guards | `f4141c6b5de1a530b7bb3358070ed6845515a281513bef565a2e4b0fe5918be9` |
@@ -50,8 +50,12 @@ experimental and disabled by default). They are only applied to
   BFQ for single-queue devices and mq-deadline for multi-queue devices.
 - `low-latency-tweaks-6.12.patch` modifies only internal/private symbols
   and sysctl defaults (`page_cluster`, `compaction_proactiveness`,
-  `watermark_boost_factor`, private `struct evdev_client`, and `dm-crypt`
-  workqueue flags) without altering GKI KMI-exported structs.
+  `watermark_boost_factor`, `watermark_scale_factor`, private
+  `struct evdev_client`, and `dm-crypt` workqueue flags) without altering
+  GKI KMI-exported structs. Raising `watermark_scale_factor` from `10` to
+  `50` widens the kswapd watermarks to start background reclaim earlier
+  and reduce direct-reclaim latency; `watermark_boost_factor=0` disables
+  burst reclaim boosts.
 - `zstd-1.5.6-6.12.patch` updates `lib/zstd` from 1.5.2 to 1.5.6 while
   leaving all KMI-exported `zstd_*` wrappers and opaque context pointer
   signatures intact.
@@ -139,6 +143,8 @@ experimental and disabled by default). They are only applied to
 - `tcp-low-latency-6.12.patch` and `vm-sched-low-latency-6.12.patch` only
   change internal sysctl/flag initializers (zero KMI impact); all values
   remain adjustable at runtime via `sysctl` or `/sys/kernel/mm/`.
+  `dirty_ratio=10` throttles writers before large dirty page bursts can
+  stall UFS, keeping a 5% gap above `dirty_background_ratio=5`.
 - `le9uo-gki-6.12.patch` ports `le9uo` 1.14a's `scan_control`-local working
   set protection to ACK 6.12.38: it adds new Kconfig ratio defaults
   (`CONFIG_ANON_MIN_RATIO=1`, `CONFIG_CLEAN_LOW_RATIO=15`,

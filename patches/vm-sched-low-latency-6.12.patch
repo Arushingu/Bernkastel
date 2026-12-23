@@ -8,8 +8,9 @@ on Android 16 GKI 6.12 without altering any exported struct or symbol:
   allocations defer compaction to kswapd instead of stalling callers
 - mm/vmscan.c: default MGLRU lru_gen_min_ttl to HZ (1000 ms) to protect
   active working sets from thrashing under memory pressure
-- mm/page-writeback.c: start background writeback at 5% dirty memory
-  and extend periodic kupdate interval to 10 s for smoother UFS I/O
+- mm/page-writeback.c: start background writeback at 5% dirty memory,
+  lower the synchronous throttle from 20% to 10%, and extend periodic
+  kupdate interval to 10 s for smoother UFS I/O
 - fs/dcache.c: lower vfs_cache_pressure from 100 to 50 to retain dentry
   and inode metadata in RAM longer and reduce UFS lookups
 - kernel/sched/fair.c: reduce sysctl_sched_migration_cost from 500 us
@@ -48,6 +49,15 @@ on Android 16 GKI 6.12 without altering any exported struct or symbol:
  
  /*
   * dirty_background_bytes starts at 0 (disabled) so that it is a function of
+@@ -90,7 +90,7 @@
+ /*
+  * The generator of dirty data starts writeback at this percentage
+  */
+-static int vm_dirty_ratio = 20;
++static int vm_dirty_ratio = 10;
+ 
+ /*
+  * vm_dirty_bytes starts at 0 (disabled) so that it is a function of
 @@ -101,7 +101,7 @@ static unsigned long vm_dirty_bytes;
  /*
   * The interval between `kupdate'-style writebacks
