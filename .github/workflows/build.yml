@@ -67,6 +67,11 @@ on:
         required: false
         type: boolean
         default: true
+      use_kcompressd:
+        description: "kcompressd 0.5 async swap compression (experimental, KMI-safe; vm.kcompressd=0 disables)"
+        required: false
+        type: boolean
+        default: false
       use_zstd_update:
         description: "Update kernel lib/zstd to 1.5.6 (KMI-preserving)"
         required: false
@@ -365,6 +370,7 @@ jobs:
           echo "THP ADVISE    : ${{ inputs.use_thp_advise }}"
           echo "Low-latency   : ${{ inputs.use_low_latency_tweaks }}"
           echo "le9uo         : ${{ inputs.use_le9uo }} (runtime opt-in, vm.workingset_protection=0 default)"
+          echo "kcompressd    : ${{ inputs.use_kcompressd }} (experimental, vm.kcompressd=24 default)"
           echo "zstd 1.5.6    : ${{ inputs.use_zstd_update }}"
           echo "No init_alloc : ${{ inputs.disable_init_on_alloc }} (reduced security when true)"
           echo "No CPU mitig. : ${{ inputs.disable_cpu_mitigations }} (reduced security when true)"
@@ -1247,6 +1253,29 @@ jobs:
             || le9_fail "le9uo Kconfig options missing"
           echo "le9uo 1.14a applied (runtime opt-in: vm.workingset_protection=1; ratio defaults 1/15/4)"
 
+      - name: Apply kcompressd async swap compression
+        if: inputs.use_kcompressd
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
+          kcmp_fail() { echo "::error::$1"; exit 1; }
+
+          apply_patch_once "$GITHUB_WORKSPACE/patches/kcompressd-gki-6.12.patch" \
+            mm/page_io.c 'static bool kcompressd_store\(struct folio \*folio\)' "kcompressd async swap"
+          kconfig_set CONFIG_SWAP y
+          grep -q 'int vm_kcompressd = 24;' mm/page_io.c \
+            || kcmp_fail "kcompressd sysctl default missing"
+          grep -q 'static struct kcompressd_node kcompressd_nodes\[MAX_NUMNODES\];' mm/page_io.c \
+            || kcmp_fail "kcompressd private node state missing"
+          grep -q 'kcompressd_run(nid);' mm/vmscan.c \
+            || kcmp_fail "kcompressd kswapd start hook missing"
+          grep -q 'kcompressd_stop(nid);' mm/vmscan.c \
+            || kcmp_fail "kcompressd kswapd stop hook missing"
+          grep -q '\.procname[[:space:]]*= "kcompressd"' kernel/sysctl.c \
+            || kcmp_fail "kcompressd sysctl registration missing"
+          echo "kcompressd 0.5 applied (experimental; vm.kcompressd default 24, 0 disables)"
+
       - name: Update lib/zstd to 1.5.6
         if: inputs.use_zstd_update
         working-directory: ${{ env.KERNEL_ROOT }}/common
@@ -1911,6 +1940,34 @@ jobs:
               FAIL=1
             }
           fi
+          if [ "${{ inputs.use_kcompressd }}" = "true" ]; then
+            require CONFIG_SWAP y
+            grep -q 'int vm_kcompressd = 24;' \
+              "$KERNEL_ROOT/common/mm/page_io.c" || {
+              echo "::error::kcompressd sysctl default is missing"
+              FAIL=1
+            }
+            grep -q 'static struct kcompressd_node kcompressd_nodes\[MAX_NUMNODES\];' \
+              "$KERNEL_ROOT/common/mm/page_io.c" || {
+              echo "::error::kcompressd private node state is missing"
+              FAIL=1
+            }
+            grep -q 'kcompressd_run(nid);' \
+              "$KERNEL_ROOT/common/mm/vmscan.c" || {
+              echo "::error::kcompressd kswapd start hook is missing"
+              FAIL=1
+            }
+            grep -q 'kcompressd_stop(nid);' \
+              "$KERNEL_ROOT/common/mm/vmscan.c" || {
+              echo "::error::kcompressd kswapd stop hook is missing"
+              FAIL=1
+            }
+            grep -q '\.procname[[:space:]]*= "kcompressd"' \
+              "$KERNEL_ROOT/common/kernel/sysctl.c" || {
+              echo "::error::kcompressd sysctl registration is missing"
+              FAIL=1
+            }
+          fi
           if [ "${{ inputs.use_extra_drivers }}" = "true" ]; then
             for sym in \
               CONFIG_NTFS3_FS CONFIG_NTFS3_LZX_XPRESS CONFIG_NTFS3_FS_POSIX_ACL \
@@ -2232,7 +2289,7 @@ jobs:
             echo "| Scheduling & CPUFreq | BORE \`7.0.4\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` |"
             echo "| CPU Idle | ${CPUIDLE_DESC} |"
             echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4, NEON AES-BS/NHPoly1305): \`${{ inputs.use_perf_tuning }}\` |"
-            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks (PMULL CRC32, VM/VFS/sched, evdev RCU, dm-crypt): \`${{ inputs.use_low_latency_tweaks }}\` / le9uo working set protection: \`${{ inputs.use_le9uo }}\` (\`vm.workingset_protection=0\` default, runtime opt-in) |"
+            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks (PMULL CRC32, VM/VFS/sched, evdev RCU, dm-crypt): \`${{ inputs.use_low_latency_tweaks }}\` / le9uo working set protection: \`${{ inputs.use_le9uo }}\` (\`vm.workingset_protection=0\` default, runtime opt-in) / kcompressd async swap: \`${{ inputs.use_kcompressd }}\` (experimental, \`vm.kcompressd=0\` disables) |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
             echo "| Input & Drivers | USB HID min poll (\`1 ms\` FS / \`125 us\` HS): \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
             echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499 + 6.12.39+ binder/futex/f2fs fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"
@@ -2247,6 +2304,9 @@ jobs:
             fi
             if [ "${{ inputs.use_le9uo }}" = "true" ]; then
               echo "su -c 'cat /proc/sys/vm/workingset_protection /proc/sys/vm/anon_min_ratio /proc/sys/vm/clean_low_ratio /proc/sys/vm/clean_min_ratio'"
+            fi
+            if [ "${{ inputs.use_kcompressd }}" = "true" ]; then
+              echo "su -c 'cat /proc/sys/vm/kcompressd'"
             fi
             echo '```'
             echo ""
@@ -2427,7 +2487,7 @@ jobs:
             echo "| CPU & ISA | MT6789 opt + inline LSE: \`${{ inputs.use_mt6789_cpu_opt }}\` |"
             echo "| Sched / CPUFreq / Idle | BORE \`7.0.4\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` / CPUIdle: ${CPUIDLE_SUM} |"
             echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4): \`${{ inputs.use_perf_tuning }}\` |"
-            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks: \`${{ inputs.use_low_latency_tweaks }}\` / le9uo: \`${{ inputs.use_le9uo }}\` (runtime opt-in) |"
+            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks: \`${{ inputs.use_low_latency_tweaks }}\` / le9uo: \`${{ inputs.use_le9uo }}\` (runtime opt-in) / kcompressd: \`${{ inputs.use_kcompressd }}\` (experimental) |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
             echo "| Input & Drivers | USB HID min poll: \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
             echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499 + 6.12.39+ fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"

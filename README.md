@@ -36,6 +36,7 @@ Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI 
 - **64 KB anonymous mTHP + THP defaults:** enables 64 KB anonymous mTHP (`always`) via ARM64 contiguous PTEs (`ARM64_CONTPTE`, 16x TLB reach), sets THP defrag to `defer+madvise`, and defaults shmem/tmpfs THP to `ADVISE`.
 - **VM & ZRAM tuning:** ZRAM `lz4` default with `page_cluster=0`, MGLRU `lru_gen_min_ttl=1000ms`, `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, `dm-crypt` workqueue bypass, and `lib/zstd` `1.5.6`.
 - **le9uo working set protection (built-in, runtime opt-in):** `le9uo` `1.14a` adapted to ACK 6.12.38 with the `1.15` MGLRU `get_type_to_scan()` integration. Adds `vm.workingset_protection` (default `0`, enable with `sysctl -w vm.workingset_protection=1`) and configurable `vm.anon_min_ratio` (`1`), `vm.clean_low_ratio` (`15`), and `vm.clean_min_ratio` (`4`) thresholds.
+- **kcompressd async swap compression (experimental, opt-in toggle):** KMI-safe refactor of `kcompressd-unofficial` `0.5` with private per-node state in `mm/page_io.c` (no `struct pglist_data` changes) that offloads `kswapd` swap compression to a per-node worker. Controlled at runtime by `vm.kcompressd` (`24` default, `0` disables, max `256`); disabled in the workflow by default (`use_kcompressd: false`).
 
 ### Networking
 - **BBRv3 (`bbr3`) + `fq` defaults:** KMI-preserving Google BBRv3 port (`GFP_ATOMIC` init, OOM guards, deduplicated BTF kfuncs) compiled alongside stock BBR v1, paired with `fq` as the default qdisc plus `fq_codel`, `cake`, `pie`, and `fq_pie`.
@@ -61,7 +62,7 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 
 For faster incremental iteration on an `x86_64` Linux PC or VPS (~2-3 minute rebuilds with a warm Bazel disk cache), see [docs/LOCAL_BUILD.md](docs/LOCAL_BUILD.md).
 
-### Workflow Toggles (26 inputs)
+### Workflow Toggles (27 inputs)
 
 | Category | Input | Default | Purpose |
 | :--- | :--- | :---: | :--- |
@@ -77,6 +78,7 @@ For faster incremental iteration on an `x86_64` Linux PC or VPS (~2-3 minute reb
 | | `use_mthp_64k` | `true` | Enable 64 KB anonymous mTHP by default (`ARM64_CONTPTE`) |
 | | `use_thp_advise` | `true` | Default shmem/tmpfs THP policy to `ADVISE` |
 | | `use_le9uo` | `true` | `le9uo` `1.14a` working set protection (runtime opt-in; `vm.workingset_protection=0` default) |
+| | `use_kcompressd` | `false` | Experimental `kcompressd` `0.5` async swap compression (`vm.kcompressd=0` disables) |
 | | `use_zstd_update` | `true` | Update kernel `lib/zstd` to `1.5.6` |
 | **Tuning & Network** | `use_perf_tuning` | `true` | BFQ/Kyber/deadline, `schedutil`, `WQ_POWER_EFFICIENT_DEFAULT`, ZRAM LZ4, ARM64 NEON AES-BS/NHPoly1305 |
 | | `use_low_latency_tweaks` | `true` | No CONTEXTIDR/`wq_watchdog`, CRC32 PMULL, VM/VFS/sched defaults, `evdev` RCU, `dm-crypt` |

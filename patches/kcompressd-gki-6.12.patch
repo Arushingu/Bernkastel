@@ -1,0 +1,404 @@
+diff --git a/include/linux/swap.h b/include/linux/swap.h
+index f5eb656..b0bf15e 100644
+--- a/include/linux/swap.h
++++ b/include/linux/swap.h
+@@ -713,5 +713,11 @@ static inline bool mem_cgroup_swap_full(struct folio *folio)
+ }
+ #endif
+ 
++#ifdef CONFIG_SWAP
++#define KCOMPRESS_FIFO_SIZE 256
++
++extern int vm_kcompressd;
++#endif
++
+ #endif /* __KERNEL__*/
+ #endif /* _LINUX_SWAP_H */
+diff --git a/kernel/sysctl.c b/kernel/sysctl.c
+index 79e6cb1..e93e842 100644
+--- a/kernel/sysctl.c
++++ b/kernel/sysctl.c
+@@ -2031,6 +2031,10 @@ static struct ctl_table kern_table[] = {
+ #endif
+ };
+ 
++#ifdef CONFIG_SWAP
++static int sysctl_kcompressd_max = KCOMPRESS_FIFO_SIZE;
++#endif
++
+ static struct ctl_table vm_table[] = {
+ 	{
+ 		.procname	= "overcommit_memory",
+@@ -2081,6 +2085,17 @@ static struct ctl_table vm_table[] = {
+ 		.extra1		= SYSCTL_ZERO,
+ 		.extra2		= SYSCTL_TWO_HUNDRED,
+ 	},
++#ifdef CONFIG_SWAP
++	{
++		.procname	= "kcompressd",
++		.data		= &vm_kcompressd,
++		.maxlen		= sizeof(vm_kcompressd),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= &sysctl_kcompressd_max,
++	},
++#endif
+ #ifdef CONFIG_NUMA
+ 	{
+ 		.procname	= "numa_stat",
+diff --git a/mm/page_io.c b/mm/page_io.c
+index 836125b..9397eb1 100644
+--- a/mm/page_io.c
++++ b/mm/page_io.c
+@@ -25,6 +25,10 @@
+ #include <linux/sched/task.h>
+ #include <linux/delayacct.h>
+ #include <linux/zswap.h>
++#include <linux/kfifo.h>
++#include <linux/kthread.h>
++#include <linux/numa.h>
++#include <linux/wait.h>
+ #include "swap.h"
+ 
+ #undef CREATE_TRACE_POINTS
+@@ -225,6 +229,8 @@ static void swap_zeromap_folio_set(struct folio *folio)
+ 	}
+ }
+ 
++int vm_kcompressd = 24;
++
+ static void swap_zeromap_folio_clear(struct folio *folio)
+ {
+ 	struct swap_info_struct *sis = swp_swap_info(folio->swap);
+@@ -237,6 +243,265 @@ static void swap_zeromap_folio_clear(struct folio *folio)
+ 	}
+ }
+ 
++/*
++ * do_swapout() - Write a folio to swap space
++ * @folio: The folio to write out
++ *
++ * This function writes the folio to swap space, either using zswap or
++ * synchronous write. It ensures that the folio is unlocked and the
++ * reference count is decremented after the operation.
++ */
++static void do_swapout(struct folio *folio)
++{
++	struct writeback_control wbc = {
++		.sync_mode = WB_SYNC_NONE,
++		.nr_to_write = SWAP_CLUSTER_MAX,
++		.range_start = 0,
++		.range_end = LLONG_MAX,
++		.for_reclaim = 1,
++	};
++
++	if (zswap_store(folio))
++		folio_unlock(folio);
++	else
++		__swap_writepage(folio, &wbc); /* Implies folio_unlock(folio) */
++
++	folio_put(folio);
++}
++
++struct kcompressd_node {
++	wait_queue_head_t wait;
++	struct task_struct *task;
++	struct kfifo fifo;
++	spinlock_t lock;
++};
++
++static struct kcompressd_node kcompressd_nodes[MAX_NUMNODES];
++
++static bool kcompressd_has_work(struct kcompressd_node *node)
++{
++	unsigned long flags;
++	bool has_work;
++
++	spin_lock_irqsave(&node->lock, flags);
++	has_work = !kfifo_is_empty(&node->fifo);
++	spin_unlock_irqrestore(&node->lock, flags);
++
++	return has_work;
++}
++
++static void kcompressd_drain(struct kcompressd_node *node)
++{
++	struct folio *folio;
++
++	for (;;) {
++		unsigned long flags;
++		unsigned int len;
++
++		spin_lock_irqsave(&node->lock, flags);
++		len = kfifo_out(&node->fifo, &folio, sizeof(folio));
++		spin_unlock_irqrestore(&node->lock, flags);
++
++		if (!len)
++			break;
++
++		do_swapout(folio);
++	}
++}
++
++/*
++ * kcompressd_store() - Off-load folio compression to kcompressd
++ * @folio: The folio to compress
++ *
++ * This function attempts to off-load the compression of the folio to
++ * kcompressd. If kcompressd is not available or the folio cannot be
++ * compressed, it falls back to synchronous write.
++ *
++ * Returns true if the folio was successfully queued for compression,
++ * false otherwise.
++ */
++static bool kcompressd_store(struct folio *folio)
++{
++	struct kcompressd_node *node;
++	struct folio *head = NULL;
++	unsigned long flags;
++	bool queued = false;
++	unsigned int ret;
++	int limit;
++	int nid;
++
++	/* Only kswapd can use kcompressd */
++	if (!current_is_kswapd())
++		return false;
++
++	/* kcompressd must be enabled */
++	limit = READ_ONCE(vm_kcompressd);
++	if (limit <= 0)
++		return false;
++	if (limit > KCOMPRESS_FIFO_SIZE)
++		limit = KCOMPRESS_FIFO_SIZE;
++
++	/* We can only off-load anon folios */
++	if (!folio_test_anon(folio))
++		return false;
++
++	/* Fall back to synchronously return AOP_WRITEPAGE_ACTIVATE */
++	if (!mem_cgroup_zswap_writeback_enabled(folio_memcg(folio)))
++		return false;
++
++	/* Swap device must be sync-efficient */
++	if (!zswap_is_enabled() &&
++	    !data_race(swp_swap_info(folio->swap)->flags & SWP_SYNCHRONOUS_IO))
++		return false;
++
++	nid = folio_nid(folio);
++	if (nid < 0 || nid >= MAX_NUMNODES)
++		return false;
++	node = &kcompressd_nodes[nid];
++
++	/* kcompressd must be running */
++	if (!smp_load_acquire(&node->task))
++		return false;
++
++	spin_lock_irqsave(&node->lock, flags);
++
++	/* Recheck against a concurrent kcompressd_stop() */
++	if (!smp_load_acquire(&node->task)) {
++		spin_unlock_irqrestore(&node->lock, flags);
++		return false;
++	}
++
++	/*
++	 * If the kcompress_fifo is full, we must swap out the head
++	 * folio to make space for the new folio.
++	 */
++	if (kfifo_len(&node->fifo) >= (unsigned int)limit * sizeof(folio)) {
++		if (unlikely(!kfifo_out(&node->fifo, &head, sizeof(head)))) {
++			spin_unlock_irqrestore(&node->lock, flags);
++			return false;
++		}
++	}
++
++	/* Increment the folio reference count to avoid it being freed */
++	folio_get(folio);
++
++	/* Enqueue the folio for compression */
++	ret = kfifo_in(&node->fifo, &folio, sizeof(folio));
++	spin_unlock_irqrestore(&node->lock, flags);
++
++	if (likely(ret)) {
++		/* We successfully enqueued the folio. Wake up kcompressd */
++		queued = true;
++		wake_up(&node->wait);
++	} else {
++		/* Enqueue failed, so we must cancel the reference count */
++		folio_put(folio);
++	}
++
++	/*
++	 * If we had to swap out the head folio, do it now. This will block
++	 * until the folio is written out.
++	 */
++	if (head)
++		do_swapout(head);
++
++	return queued;
++}
++
++/*
++ * kcompressd_thread() - Kernel thread for compressing folios
++ * @data: Pointer to the per-node kcompressd state
++ *
++ * This function runs in a kernel thread and waits for folios to be
++ * queued for compression. It processes the folios by calling do_swapout()
++ * on them, which handles the actual writing to swap space.
++ */
++static int kcompressd_thread(void *data)
++{
++	struct kcompressd_node *node = data;
++
++	/* kcompressd runs with PF_MEMALLOC and PF_KSWAPD flags set to
++	 * allow it to allocate memory for compression without being
++	 * restricted by the current memory allocation context.
++	 * Also PF_KSWAPD prevents Intel Graphics driver from crashing
++	 * the system in i915_gem_shrinker.c:i915_gem_shrinker_scan()
++	 */
++	current->flags |= PF_MEMALLOC | PF_KSWAPD;
++
++	for (;;) {
++		wait_event(node->wait,
++			kthread_should_stop() || kcompressd_has_work(node));
++		kcompressd_drain(node);
++		if (kthread_should_stop())
++			break;
++	}
++
++	return 0;
++}
++
++void kcompressd_run(int nid)
++{
++	struct kcompressd_node *node;
++	struct task_struct *task;
++	int ret;
++
++	if (nid < 0 || nid >= MAX_NUMNODES)
++		return;
++
++	node = &kcompressd_nodes[nid];
++	if (smp_load_acquire(&node->task))
++		return;
++
++	init_waitqueue_head(&node->wait);
++	spin_lock_init(&node->lock);
++	ret = kfifo_alloc(&node->fifo,
++			KCOMPRESS_FIFO_SIZE * sizeof(struct folio *),
++			GFP_KERNEL);
++	if (ret) {
++		pr_err("kcompressd: failed to allocate fifo on node %d, ret=%d\n",
++		       nid, ret);
++		return;
++	}
++
++	task = kthread_create_on_node(kcompressd_thread, node, nid,
++				      "kcompressd%d", nid);
++	if (IS_ERR(task)) {
++		pr_err("kcompressd: failed to start thread on node %d, ret=%ld\n",
++		       nid, PTR_ERR(task));
++		kfifo_free(&node->fifo);
++		return;
++	}
++
++	smp_store_release(&node->task, task);
++	wake_up_process(task);
++	pr_info("Kcompressd-Unofficial 0.5 by Masahito Suzuki (forked from Kcompressd by Qun-Wei Lin from MediaTek)\n");
++}
++
++void kcompressd_stop(int nid)
++{
++	struct kcompressd_node *node;
++	struct task_struct *task;
++	unsigned long flags;
++
++	if (nid < 0 || nid >= MAX_NUMNODES)
++		return;
++
++	node = &kcompressd_nodes[nid];
++	if (!smp_load_acquire(&node->task))
++		return;
++
++	spin_lock_irqsave(&node->lock, flags);
++	task = smp_load_acquire(&node->task);
++	smp_store_release(&node->task, NULL);
++	spin_unlock_irqrestore(&node->lock, flags);
++
++	if (!task)
++		return;
++
++	kthread_stop(task);
++	kfifo_free(&node->fifo);
++}
++
+ /*
+  * We may have stale swap cache pages in memory: notice
+  * them here and get rid of the unnecessary final write.
+@@ -279,6 +544,15 @@ int swap_writepage(struct page *page, struct writeback_control *wbc)
+ 		 */
+ 		swap_zeromap_folio_clear(folio);
+ 	}
++
++	/*
++	 * Compression within zswap and zram might block rmap, unmap
++	 * of both file and anon pages, try to do compression async
++	 * if possible
++	 */
++	if (kcompressd_store(folio))
++		return 0;
++
+ 	if (zswap_store(folio)) {
+ 		folio_unlock(folio);
+ 		return 0;
+diff --git a/mm/swap.h b/mm/swap.h
+index ad2f121..40b3575 100644
+--- a/mm/swap.h
++++ b/mm/swap.h
+@@ -21,6 +21,8 @@ static inline void swap_read_unplug(struct swap_iocb *plug)
+ void swap_write_unplug(struct swap_iocb *sio);
+ int swap_writepage(struct page *page, struct writeback_control *wbc);
+ void __swap_writepage(struct folio *folio, struct writeback_control *wbc);
++void kcompressd_run(int nid);
++void kcompressd_stop(int nid);
+ 
+ /* linux/mm/swap_state.c */
+ /* One swap address space for each 64M swap space */
+@@ -146,6 +148,14 @@ static inline int swap_writepage(struct page *p, struct writeback_control *wbc)
+ 	return 0;
+ }
+ 
++static inline void kcompressd_run(int nid)
++{
++}
++
++static inline void kcompressd_stop(int nid)
++{
++}
++
+ static inline void swapcache_clear(struct swap_info_struct *si, swp_entry_t entry, int nr)
+ {
+ }
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index ccb1aea..05908ca 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -7611,6 +7611,8 @@ void __meminit kswapd_run(int nid)
+ 			pgdat->kswapd = NULL;
+ 		}
+ 	}
++	if (pgdat->kswapd)
++		kcompressd_run(nid);
+ 	pgdat_kswapd_unlock(pgdat);
+ }
+ 
+@@ -7629,6 +7631,7 @@ void __meminit kswapd_stop(int nid)
+ 		kthread_stop(kswapd);
+ 		pgdat->kswapd = NULL;
+ 	}
++	kcompressd_stop(nid);
+ 	pgdat_kswapd_unlock(pgdat);
+ }
+ 
