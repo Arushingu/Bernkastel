@@ -37,16 +37,15 @@ on:
         required: false
         type: boolean
         default: true
-      use_adios:
-        description: "ADIOS 4.0.0-rc1 (testing) I/O scheduler (auto WBT-off) + BFQ/mq-deadline fallback"
+      adios_mode:
+        description: "ADIOS 4.0.0-rc1 I/O scheduler: adios = default MQ scheduler, fallback = BFQ/mq-deadline default, off = disabled"
         required: false
-        type: boolean
-        default: true
-      use_adios_default:
-        description: "Use ADIOS as the default MQ I/O scheduler (requires ADIOS)"
-        required: false
-        type: boolean
-        default: true
+        type: choice
+        default: "adios"
+        options:
+          - adios
+          - fallback
+          - "off"
       use_lifo_accept:
         description: "LIFO accept() wakeup order"
         required: false
@@ -121,16 +120,15 @@ on:
         required: false
         type: boolean
         default: true
-      use_droidspaces:
-        description: "Droidspaces container support"
+      droidspaces_mode:
+        description: "Droidspaces container support: ntsync = Droidspaces + NTSync, base = Droidspaces only, off = disabled"
         required: false
-        type: boolean
-        default: true
-      use_ntsync:
-        description: "NTSync for Droidspaces (requires Droidspaces)"
-        required: false
-        type: boolean
-        default: true
+        type: choice
+        default: "ntsync"
+        options:
+          - ntsync
+          - base
+          - "off"
       use_nomount:
         description: "NoMount metamodule integration"
         required: false
@@ -365,7 +363,7 @@ jobs:
           echo "Network       : ${{ inputs.use_net_enhance }}"
           echo "Perf tuning   : ${{ inputs.use_perf_tuning }}"
           echo "BORE          : ${{ inputs.use_bore }}"
-          echo "ADIOS         : ${{ inputs.use_adios }} (default: ${{ inputs.use_adios_default }})"
+          echo "ADIOS mode    : ${{ inputs.adios_mode }}"
           echo "LIFO accept   : ${{ inputs.use_lifo_accept }}"
           echo "THP ADVISE    : ${{ inputs.use_thp_advise }}"
           echo "Low-latency   : ${{ inputs.use_low_latency_tweaks }}"
@@ -380,8 +378,7 @@ jobs:
           echo "CPUIdle gov   : ${{ inputs.cpuidle_governor }}"
           echo "Reflex gov    : ${{ inputs.use_reflex }}"
           echo "USB HID poll  : ${{ inputs.use_usb_hid_poll }}"
-          echo "Droidspaces   : ${{ inputs.use_droidspaces }}"
-          echo "NTSync        : ${{ inputs.use_ntsync }}"
+          echo "Droidspaces   : ${{ inputs.droidspaces_mode }} (ntsync/base/off)"
           echo "NoMount       : ${{ inputs.use_nomount }}"
           echo "Extra drivers : ${{ inputs.use_extra_drivers }}"
           echo "CVE fix       : ${{ inputs.cve_2026_43499_patch }}"
@@ -496,7 +493,7 @@ jobs:
           rm -rf AnyKernel3/.git
           clone_with_retry https://github.com/Numbersf/Action-Build.git Action-Build --depth=1
 
-          if [ "${{ inputs.use_droidspaces }}" = "true" ]; then
+          if [ "${{ inputs.droidspaces_mode }}" != "off" ]; then
             clone_with_retry https://github.com/ravindu644/Droidspaces-OSS.git /tmp/Droidspaces-OSS --depth=1
             echo "DROIDSPACES_PATCHES=/tmp/Droidspaces-OSS/Documentation/resources/kernel-patches/GKI" >> "$GITHUB_ENV"
           fi
@@ -790,7 +787,7 @@ jobs:
           echo "NoMount integrated"
 
       - name: Integrate Droidspaces
-        if: inputs.use_droidspaces
+        if: inputs.droidspaces_mode != 'off'
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
@@ -823,7 +820,7 @@ jobs:
           echo "Droidspaces integration complete"
 
       - name: Inject NTSync
-        if: inputs.use_droidspaces && inputs.use_ntsync
+        if: inputs.droidspaces_mode == 'ntsync'
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
@@ -1139,7 +1136,7 @@ jobs:
           echo "BORE 7.0.4 applied (KMI-preserving)"
 
       - name: Apply ADIOS and I/O defaults
-        if: inputs.use_adios
+        if: inputs.adios_mode != 'off'
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           set -euo pipefail
@@ -1158,7 +1155,7 @@ jobs:
           for cfg in MQ_IOSCHED_ADIOS IOSCHED_BFQ MQ_IOSCHED_DEADLINE MQ_IOSCHED_KYBER; do
             kconfig_set "CONFIG_$cfg" y
           done
-          if [ "${{ inputs.use_adios_default }}" = "true" ]; then
+          if [ "${{ inputs.adios_mode }}" = "adios" ]; then
             kconfig_set CONFIG_MQ_IOSCHED_DEFAULT_ADIOS y
             grep -q '^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$' "$DEFCONFIG" || adios_fail "CONFIG_MQ_IOSCHED_DEFAULT_ADIOS missing"
           elif grep -q '^CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y$' "$DEFCONFIG"; then
@@ -1167,7 +1164,7 @@ jobs:
           for cfg in MQ_IOSCHED_ADIOS IOSCHED_BFQ MQ_IOSCHED_DEADLINE; do
             grep -q "^CONFIG_$cfg=y$" "$DEFCONFIG" || adios_fail "CONFIG_$cfg missing"
           done
-          echo "ADIOS 4.0.0-rc1 and I/O defaults applied (default ADIOS: ${{ inputs.use_adios_default }})"
+          echo "ADIOS 4.0.0-rc1 and I/O defaults applied (mode: ${{ inputs.adios_mode }})"
 
       - name: Apply accept() LIFO patch
         if: inputs.use_lifo_accept
@@ -1789,7 +1786,7 @@ jobs:
           if [ "${{ inputs.use_nomount }}" = "true" ]; then
             require CONFIG_NOMOUNT y
           fi
-          if [ "${{ inputs.use_droidspaces }}" = "true" ]; then
+          if [ "${{ inputs.droidspaces_mode }}" != "off" ]; then
             require CONFIG_SYSVIPC y
             require CONFIG_POSIX_MQUEUE y
             require CONFIG_IPC_NS y
@@ -1797,7 +1794,7 @@ jobs:
             require CONFIG_USER_NS y
             require CONFIG_DEVTMPFS y
             require CONFIG_MACVLAN y
-            if [ "${{ inputs.use_ntsync }}" = "true" ]; then
+            if [ "${{ inputs.droidspaces_mode }}" = "ntsync" ]; then
               require CONFIG_NTSYNC y
             fi
           fi
@@ -1854,9 +1851,9 @@ jobs:
               FAIL=1
             }
           fi
-          if [ "${{ inputs.use_adios }}" = "true" ]; then
+          if [ "${{ inputs.adios_mode }}" != "off" ]; then
             require CONFIG_MQ_IOSCHED_ADIOS y
-            if [ "${{ inputs.use_adios_default }}" = "true" ]; then
+            if [ "${{ inputs.adios_mode }}" = "adios" ]; then
               require CONFIG_MQ_IOSCHED_DEFAULT_ADIOS y
             fi
             require CONFIG_IOSCHED_BFQ y
@@ -2298,11 +2295,11 @@ jobs:
             echo "| CPU & ISA | ${CPU_OPT_DESC} |"
             echo "| Scheduling & CPUFreq | BORE \`7.0.4\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` |"
             echo "| CPU Idle | ${CPUIDLE_DESC} |"
-            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4, NEON AES-BS/NHPoly1305): \`${{ inputs.use_perf_tuning }}\` |"
+            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\` mode: \`${{ inputs.adios_mode }}\` / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4, NEON AES-BS/NHPoly1305): \`${{ inputs.use_perf_tuning }}\` |"
             echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks (PMULL CRC32, VM/VFS/sched, evdev RCU, dm-crypt): \`${{ inputs.use_low_latency_tweaks }}\` / le9uo working set protection: \`${{ inputs.use_le9uo }}\` (\`vm.workingset_protection=0\` default, runtime opt-in) / kcompressd async swap: \`${{ inputs.use_kcompressd }}\` (experimental, \`vm.kcompressd=0\` disables) |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
             echo "| Input & Drivers | USB HID min poll (\`1 ms\` FS / \`125 us\` HS): \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
-            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499 + 6.12.39+ binder/futex/f2fs fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"
+            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces mode: \`${{ inputs.droidspaces_mode }}\` / CVE-2026-43499 + 6.12.39+ binder/futex/f2fs fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo "| Hardening Bypasses | \`init_on_alloc\` off: \`${{ inputs.disable_init_on_alloc }}\` / CPU mitigations & KPTI off: \`${{ inputs.disable_cpu_mitigations }}\` / Mem hardening bypass: \`${{ inputs.disable_mem_hardening }}\` |"
             echo ""
             echo "### Quick Post-Flash Verification"
@@ -2496,11 +2493,11 @@ jobs:
             echo "| :--- | :--- |"
             echo "| CPU & ISA | MT6789 opt + inline LSE: \`${{ inputs.use_mt6789_cpu_opt }}\` |"
             echo "| Sched / CPUFreq / Idle | BORE \`7.0.4\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` / CPUIdle: ${CPUIDLE_SUM} |"
-            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4): \`${{ inputs.use_perf_tuning }}\` |"
+            echo "| Storage & I/O | ADIOS \`4.0.0-rc1\` mode: \`${{ inputs.adios_mode }}\` / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4): \`${{ inputs.use_perf_tuning }}\` |"
             echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks: \`${{ inputs.use_low_latency_tweaks }}\` / le9uo: \`${{ inputs.use_le9uo }}\` (runtime opt-in) / kcompressd: \`${{ inputs.use_kcompressd }}\` (experimental) |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
             echo "| Input & Drivers | USB HID min poll: \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
-            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499 + 6.12.39+ fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"
+            echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces mode: \`${{ inputs.droidspaces_mode }}\` / CVE-2026-43499 + 6.12.39+ fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"
             echo "| Hardening Bypasses | \`init_on_alloc\` off: \`${{ inputs.disable_init_on_alloc }}\` / CPU mitigations off: \`${{ inputs.disable_cpu_mitigations }}\` / Mem hardening bypass: \`${{ inputs.disable_mem_hardening }}\` |"
             if [ "${{ inputs.disable_init_on_alloc }}" = "true" ] \
               || [ "${{ inputs.disable_cpu_mitigations }}" = "true" ] \

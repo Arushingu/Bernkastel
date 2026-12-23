@@ -45,9 +45,10 @@ experimental and disabled by default). They are only applied to
   hooks. This follows the fix on WildKernels/GKI_KernelSU_SUSFS `bore`
   branch (commit `06488106d8ae16ba1c1303f746e6728a51d58be1`).
 - ADIOS is compiled in and enabled as the default MQ I/O scheduler when
-  `use_adios_default` is on (`CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y`). When
-  `use_adios_default` is off, `io-sched-defaults-6.12.patch` falls back to
-  BFQ for single-queue devices and mq-deadline for multi-queue devices.
+  `adios_mode=adios` (`CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y`). When
+  `adios_mode=fallback`, `io-sched-defaults-6.12.patch` falls back to BFQ
+  for single-queue devices and mq-deadline for multi-queue devices, and
+  `adios_mode=off` skips ADIOS.
 - `low-latency-tweaks-6.12.patch` modifies only internal/private symbols
   and sysctl defaults (`page_cluster`, `compaction_proactiveness`,
   `watermark_boost_factor`, `watermark_scale_factor`, private

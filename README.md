@@ -32,7 +32,7 @@ Personal GitHub Actions workflow for building a KMI-preserving **Android 16 GKI 
 - **Low-latency & idle-efficiency defaults:** `HZ=1000`, `CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y` (unbound power-efficient workqueues to keep big cores asleep alongside NAP), `sysctl_sched_migration_cost=300us`, `CONFIG_PID_IN_CONTEXTIDR=n`, and `CONFIG_WQ_WATCHDOG=n`.
 
 ### Memory, Storage & I/O
-- **ADIOS `4.0.0-rc1` (testing):** default multi-queue I/O scheduler with automatic `blk-wbt` disable on attach/detach (`adios-disable-wbt-6.12.patch`, matching BFQ); falls back to BFQ (SQ) / `mq-deadline` (MQ) when `use_adios_default` is off.
+- **ADIOS `4.0.0-rc1` (testing):** multi-queue I/O scheduler with automatic `blk-wbt` disable on attach/detach (`adios-disable-wbt-6.12.patch`, matching BFQ); `adios_mode=adios` sets it as the default MQ scheduler, `adios_mode=fallback` falls back to BFQ (SQ) / `mq-deadline` (MQ), and `adios_mode=off` skips it.
 - **64 KB anonymous mTHP + THP defaults:** enables 64 KB anonymous mTHP (`always`) via ARM64 contiguous PTEs (`ARM64_CONTPTE`, 16x TLB reach), sets THP defrag to `defer+madvise`, and defaults shmem/tmpfs THP to `ADVISE`.
 - **VM & ZRAM tuning:** ZRAM `lz4` default with `page_cluster=0`, MGLRU `lru_gen_min_ttl=1000ms`, `dirty_background_ratio=5`, `dirty_ratio=10`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, `compaction_proactiveness=0`, `watermark_boost_factor=0`, `watermark_scale_factor=50`, `dm-crypt` workqueue bypass, and `lib/zstd` `1.5.6`.
 - **le9uo working set protection (built-in, runtime opt-in):** `le9uo` `1.14a` adapted to ACK 6.12.38 with the `1.15` MGLRU `get_type_to_scan()` integration. Adds `vm.workingset_protection` (default `0`, enable with `sysctl -w vm.workingset_protection=1`) and configurable `vm.anon_min_ratio` (`1`), `vm.clean_low_ratio` (`15`), and `vm.clean_min_ratio` (`4`) thresholds.
@@ -62,7 +62,7 @@ Builds run from [`.github/workflows/build.yml`](.github/workflows/build.yml) via
 
 For faster incremental iteration on an `x86_64` Linux PC or VPS (~2-3 minute rebuilds with a warm Bazel disk cache), see [docs/LOCAL_BUILD.md](docs/LOCAL_BUILD.md).
 
-### Workflow Toggles (27 inputs)
+### Workflow Toggles (25 inputs)
 
 | Category | Input | Default | Purpose |
 | :--- | :--- | :---: | :--- |
@@ -73,8 +73,7 @@ For faster incremental iteration on an `x86_64` Linux PC or VPS (~2-3 minute reb
 | **Sched / CPUFreq / Idle** | `use_bore` | `true` | BORE `7.0.4` CPU scheduler (KABI-safe) |
 | | `use_reflex` | `true` | Reflex `v0.4.0` built-in CPUFreq governor |
 | | `cpuidle_governor` | `nap` | Default CPU idle governor: `nap` (`v0.6.7-fp` ARM64 fixed-point NN, `rating=25`), `teo` (`rating=21`), or `stock` (`menu`) |
-| **I/O & Memory** | `use_adios` | `true` | ADIOS `4.0.0-rc1` I/O scheduler + auto `blk-wbt` disable |
-| | `use_adios_default` | `true` | Set ADIOS as default MQ I/O scheduler |
+| **I/O & Memory** | `adios_mode` | `adios` | ADIOS `4.0.0-rc1` I/O scheduler: `adios` (default MQ), `fallback` (BFQ/`mq-deadline` default), or `off` |
 | | `use_mthp_64k` | `true` | Enable 64 KB anonymous mTHP by default (`ARM64_CONTPTE`) |
 | | `use_thp_advise` | `true` | Default shmem/tmpfs THP policy to `ADVISE` |
 | | `use_le9uo` | `true` | `le9uo` `1.14a` working set protection (runtime opt-in; `vm.workingset_protection=0` default) |
@@ -87,8 +86,7 @@ For faster incremental iteration on an `x86_64` Linux PC or VPS (~2-3 minute reb
 | | `use_mt6789_cpu_opt` | `true` | `-march=armv8.2-a+lse+crc+rcpc -mtune=cortex-a76` + inline LSE atomics (ARMv8.2+ only) |
 | **Input & Drivers** | `use_usb_hid_poll` | `true` | Minimum USB HID polling interval (`1 ms` FS / `125 us` HS) |
 | | `use_extra_drivers` | `true` | Built-in `NTFS3` + Xbox/Nintendo/Logitech/HID gamepad FF drivers |
-| **Containers & Fixes** | `use_droidspaces` | `true` | Droidspaces container kernel config |
-| | `use_ntsync` | `true` | NTSync driver (requires `use_droidspaces`) |
+| **Containers & Fixes** | `droidspaces_mode` | `ntsync` | Droidspaces container support: `ntsync` (with NTSync), `base` (Droidspaces only), or `off` |
 | | `cve_2026_43499_patch` | `true` | CVE-2026-43499 / CVE-2026-53163 rtmutex fix chain + 9 curated `6.12.39+` binder/futex/f2fs fixes |
 | **Hardening Bypasses** | `disable_init_on_alloc` | `true` | Disable `CONFIG_INIT_ON_ALLOC_DEFAULT_ON` *(reduces security)* |
 | | `disable_cpu_mitigations` | `true` | Default `mitigations=off` + `kpti=off` *(reduces security)* |
