@@ -62,6 +62,11 @@ on:
         required: false
         type: boolean
         default: true
+      use_le9uo:
+        description: "le9uo 1.14a working set protection (KMI-safe; runtime opt-in via vm.workingset_protection=1, default off)"
+        required: false
+        type: boolean
+        default: true
       use_zstd_update:
         description: "Update kernel lib/zstd to 1.5.6 (KMI-preserving)"
         required: false
@@ -359,6 +364,7 @@ jobs:
           echo "LIFO accept   : ${{ inputs.use_lifo_accept }}"
           echo "THP ADVISE    : ${{ inputs.use_thp_advise }}"
           echo "Low-latency   : ${{ inputs.use_low_latency_tweaks }}"
+          echo "le9uo         : ${{ inputs.use_le9uo }} (runtime opt-in, vm.workingset_protection=0 default)"
           echo "zstd 1.5.6    : ${{ inputs.use_zstd_update }}"
           echo "No init_alloc : ${{ inputs.disable_init_on_alloc }} (reduced security when true)"
           echo "No CPU mitig. : ${{ inputs.disable_cpu_mitigations }} (reduced security when true)"
@@ -1219,6 +1225,28 @@ jobs:
           grep -q '^# CONFIG_WQ_WATCHDOG is not set$' "$DEFCONFIG" || ll_fail "WQ_WATCHDOG disable missing"
           echo "KMI-safe low-latency, VM/VFS/sched, no-CONTEXTIDR/wq_watchdog, and ARM64 CRC32 PMULL tweaks applied"
 
+      - name: Apply le9uo working set protection
+        if: inputs.use_le9uo
+        working-directory: ${{ env.KERNEL_ROOT }}/common
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/scripts/lib/kconfig.sh"
+          le9_fail() { echo "::error::$1"; exit 1; }
+
+          apply_patch_once "$GITHUB_WORKSPACE/patches/le9uo-gki-6.12.patch" \
+            mm/vmscan.c 'sysctl_workingset_protection __read_mostly = false;' "le9uo working set protection"
+          grep -q 'sysctl_workingset_protection __read_mostly = false;' mm/vmscan.c \
+            || le9_fail "le9uo runtime opt-in default missing"
+          grep -q 'vm_workingset_protection_update_handler' mm/vmscan.c \
+            || le9_fail "le9uo sysctl handler missing"
+          grep -q 'get_type_to_scan(struct lruvec \*lruvec, struct scan_control \*sc, int swappiness)' mm/vmscan.c \
+            || le9_fail "le9uo MGLRU scan-type hook missing"
+          grep -q '\.procname[[:space:]]*= "workingset_protection"' kernel/sysctl.c \
+            || le9_fail "le9uo sysctl registration missing"
+          grep -q '^config ANON_MIN_RATIO$' mm/Kconfig \
+            || le9_fail "le9uo Kconfig options missing"
+          echo "le9uo 1.14a applied (runtime opt-in: vm.workingset_protection=1; ratio defaults 1/15/4)"
+
       - name: Update lib/zstd to 1.5.6
         if: inputs.use_zstd_update
         working-directory: ${{ env.KERNEL_ROOT }}/common
@@ -1863,6 +1891,26 @@ jobs:
               FAIL=1
             fi
           fi
+          if [ "${{ inputs.use_le9uo }}" = "true" ]; then
+            require CONFIG_ANON_MIN_RATIO 1
+            require CONFIG_CLEAN_LOW_RATIO 15
+            require CONFIG_CLEAN_MIN_RATIO 4
+            grep -q 'sysctl_workingset_protection __read_mostly = false;' \
+              "$KERNEL_ROOT/common/mm/vmscan.c" || {
+              echo "::error::le9uo working set protection patch is missing"
+              FAIL=1
+            }
+            grep -q 'vm_workingset_protection_update_handler' \
+              "$KERNEL_ROOT/common/mm/vmscan.c" || {
+              echo "::error::le9uo sysctl handler is missing"
+              FAIL=1
+            }
+            grep -q '\.procname[[:space:]]*= "workingset_protection"' \
+              "$KERNEL_ROOT/common/kernel/sysctl.c" || {
+              echo "::error::le9uo sysctl registration is missing"
+              FAIL=1
+            }
+          fi
           if [ "${{ inputs.use_extra_drivers }}" = "true" ]; then
             for sym in \
               CONFIG_NTFS3_FS CONFIG_NTFS3_LZX_XPRESS CONFIG_NTFS3_FS_POSIX_ACL \
@@ -2184,7 +2232,7 @@ jobs:
             echo "| Scheduling & CPUFreq | BORE \`7.0.4\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` |"
             echo "| CPU Idle | ${CPUIDLE_DESC} |"
             echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4, NEON AES-BS/NHPoly1305): \`${{ inputs.use_perf_tuning }}\` |"
-            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks (PMULL CRC32, VM/VFS/sched, evdev RCU, dm-crypt): \`${{ inputs.use_low_latency_tweaks }}\` |"
+            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks (PMULL CRC32, VM/VFS/sched, evdev RCU, dm-crypt): \`${{ inputs.use_low_latency_tweaks }}\` / le9uo working set protection: \`${{ inputs.use_le9uo }}\` (\`vm.workingset_protection=0\` default, runtime opt-in) |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
             echo "| Input & Drivers | USB HID min poll (\`1 ms\` FS / \`125 us\` HS): \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
             echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499 + 6.12.39+ binder/futex/f2fs fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"
@@ -2196,6 +2244,9 @@ jobs:
             echo "su -c 'uname -r; cat /sys/devices/system/cpu/cpuidle/current_governor; cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors; sysctl -n net.ipv4.tcp_congestion_control net.core.default_qdisc'"
             if [ "${{ inputs.cpuidle_governor }}" = "nap" ]; then
               echo "su -c 'cat /sys/devices/system/cpu/nap/version /sys/devices/system/cpu/nap/backend /sys/devices/system/cpu/nap/stats'"
+            fi
+            if [ "${{ inputs.use_le9uo }}" = "true" ]; then
+              echo "su -c 'cat /proc/sys/vm/workingset_protection /proc/sys/vm/anon_min_ratio /proc/sys/vm/clean_low_ratio /proc/sys/vm/clean_min_ratio'"
             fi
             echo '```'
             echo ""
@@ -2376,7 +2427,7 @@ jobs:
             echo "| CPU & ISA | MT6789 opt + inline LSE: \`${{ inputs.use_mt6789_cpu_opt }}\` |"
             echo "| Sched / CPUFreq / Idle | BORE \`7.0.4\`: \`${{ inputs.use_bore }}\` / Reflex \`v0.4.0\`: \`${{ inputs.use_reflex }}\` / CPUIdle: ${CPUIDLE_SUM} |"
             echo "| Storage & I/O | ADIOS \`4.0.0-rc1\`: \`${{ inputs.use_adios }}\` (default: \`${{ inputs.use_adios_default }}\`) / zstd \`1.5.6\`: \`${{ inputs.use_zstd_update }}\` / Perf tuning (WQ power-efficient, ZRAM LZ4): \`${{ inputs.use_perf_tuning }}\` |"
-            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks: \`${{ inputs.use_low_latency_tweaks }}\` |"
+            echo "| Memory & Latency | 64 KB mTHP: \`${{ inputs.use_mthp_64k }}\` / shmem THP ADVISE: \`${{ inputs.use_thp_advise }}\` / Low-latency tweaks: \`${{ inputs.use_low_latency_tweaks }}\` / le9uo: \`${{ inputs.use_le9uo }}\` (runtime opt-in) |"
             echo "| Networking | BBRv3 + \`fq\` & net enhance: \`${{ inputs.use_net_enhance }}\` / LIFO \`accept()\`: \`${{ inputs.use_lifo_accept }}\` |"
             echo "| Input & Drivers | USB HID min poll: \`${{ inputs.use_usb_hid_poll }}\` / Extra drivers (NTFS3 + Gamepad FF): \`${{ inputs.use_extra_drivers }}\` |"
             echo "| Root, Containers & Fixes | BBG: \`${{ inputs.use_bbg }}\` / Droidspaces: \`${{ inputs.use_droidspaces }}\` / NTSync: \`${{ inputs.use_ntsync }}\` / CVE-2026-43499 + 6.12.39+ fixes: \`${{ inputs.cve_2026_43499_patch }}\` |"

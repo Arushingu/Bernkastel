@@ -197,6 +197,8 @@ apply_patch_once "$BERNKASTEL/patches/low-latency-tweaks-6.12.patch" \
   mm/swap.c 'page_cluster = 0;' "Low-latency tweaks"
 apply_patch_once "$BERNKASTEL/patches/vm-sched-low-latency-6.12.patch" \
   fs/dcache.c 'sysctl_vfs_cache_pressure __read_mostly = 50;' "VM/sched tweaks"
+apply_patch_once "$BERNKASTEL/patches/le9uo-gki-6.12.patch" \
+  mm/vmscan.c 'sysctl_workingset_protection __read_mostly = false;' "le9uo working set protection"
 apply_patch_once "$BERNKASTEL/patches/arm64-crc32-pmull-6.12.patch" \
   arch/arm64/lib/crc32-glue.c 'crc32_pmull' "CRC32 PMULL"
 apply_patch_once "$BERNKASTEL/patches/zstd-1.5.6-6.12.patch" \

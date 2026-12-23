@@ -26,6 +26,7 @@ matching workflow inputs. They are only applied to
 | `bbrv3-gki-6.12.patch` | KMI-preserving Google BBRv3 (`bbr3`) port adapted from [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS) (`feat/bbrv3`, commit `dd16d6fdbb1f`) with `GFP_ATOMIC` init, OOM NULL guards, `resolve_btfids` kfunc deduplication, and `CONFIG_DEFAULT_BBR3` Kconfig support | `465fa05efaa7eb08b8cba80052e52edd2a9791b48538f7fde4dfa1b132e6f1f4` |
 | `tcp-low-latency-6.12.patch` | Local `net/ipv4/tcp_ipv4.c` and `net/core/hotdata.c` defaults: `tcp_notsent_lowat=16384`, `tcp_slow_start_after_idle=0`, `tcp_fastopen=3`, and `netdev_max_backlog=4096` | `acaae2261b5b66262aac904e77afb9f86db465a837dd709c91dbb7faf6fec642` |
 | `vm-sched-low-latency-6.12.patch` | Local KMI-safe VM, VFS, and scheduler defaults: THP `defrag=defer+madvise`, MGLRU `lru_gen_min_ttl=HZ` (1000 ms), `dirty_background_ratio=5`, `dirty_writeback_interval=10s`, `vfs_cache_pressure=50`, and `sysctl_sched_migration_cost=300us` | `60122c8bb162bd2d17256d47d13a19b20afc881c02716b49fd2521e60eb59b83` |
+| `le9uo-gki-6.12.patch` | `le9uo` (le9 Unofficial) `1.14a` by Masahito S (commit `fcf6d9347f74b497a564b9388b0166328b49ddee`, `linux6.12.3-le9uo-1.14a`), adapted to ACK 6.12.38 with the `1.15` MGLRU `get_type_to_scan(lruvec, sc, swappiness)` integration (`84bdf40af002d9be93f0451f213021a830d6b48e`); runtime opt-in working set protection (`vm.workingset_protection=0` default; ratio defaults `vm.anon_min_ratio=1`, `vm.clean_low_ratio=15`, `vm.clean_min_ratio=4`) | `b08d37c14853972534bf0ce7f66bf6746ec4a81d83ea5fa2b1c4556614318afc` |
 | `arm64-crc32-pmull-6.12.patch` | Backport of Linux 6.13's 4-way interleaved ARM64 PMULL CRC-32/CRC-32C implementation by Ard Biesheuvel (`arch/arm64/lib/crc32.S`, `crc32-glue.c`, `Makefile`) with 6.12 early-boot FPSIMD guards | `f4141c6b5de1a530b7bb3358070ed6845515a281513bef565a2e4b0fe5918be9` |
 | `stable-fixes-6.12.patch` | Curated backport of 9 KMI-safe Linux `6.12.y` (post-`6.12.38`) `.c`-only fixes covering Binder `TF_UPDATE_TXN` cleanup/fd leaks (`60a9f7323ae7`, `7fd609fb0e9d`), Futex requeue-PI/robust/syscall UAF and race fixes (`a170b9c0dde8`, `3b4222494489`, `7475dfad10a0`, `027145ace09f`, `925628656b73`, `244f301759fd`), and F2FS compressed-cluster truncate/writeback race (`305021c93f44`) | `11cc931a2856dafc16d099877a649d3f4eb236ef8b36a86649246b0e513d7287` |
 
@@ -136,6 +137,19 @@ matching workflow inputs. They are only applied to
 - `tcp-low-latency-6.12.patch` and `vm-sched-low-latency-6.12.patch` only
   change internal sysctl/flag initializers (zero KMI impact); all values
   remain adjustable at runtime via `sysctl` or `/sys/kernel/mm/`.
+- `le9uo-gki-6.12.patch` ports `le9uo` 1.14a's `scan_control`-local working
+  set protection to ACK 6.12.38: it adds new Kconfig ratio defaults
+  (`CONFIG_ANON_MIN_RATIO=1`, `CONFIG_CLEAN_LOW_RATIO=15`,
+  `CONFIG_CLEAN_MIN_RATIO=4`), registers `vm.workingset_protection`,
+  `vm.anon_min_ratio`, `vm.clean_low_ratio`, and `vm.clean_min_ratio`,
+  applies the non-MGLRU `get_scan_count()`/`shrink_folio_list()` checks, and
+  integrates the 1.15 MGLRU `get_type_to_scan(lruvec, sc, swappiness)` type
+  selection while preserving forced `LRU_GEN_FILE` at `swappiness == 0`
+  before protection overrides. `vm.workingset_protection` defaults to `0`
+  (runtime opt-in, conservative ratios if enabled) so no Android OOM/freeze
+  behavior changes until explicitly enabled. It touches only private
+  `scan_control`, sysctl/Kconfig plumbing, and documentation (zero KMI or
+  exported-symbol changes).
 - `adios-disable-wbt-6.12.patch` mirrors `block/bfq-iosched.c` so default
   writeback throttling (`wbt_lat_usec`) turns off automatically while ADIOS
   is attached and re-enables if a block device switches back to `none` or
